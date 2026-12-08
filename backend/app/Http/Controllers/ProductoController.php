@@ -13,9 +13,44 @@ use App\Models\Producto;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
 
 class ProductoController extends Controller
 {
+    private function resolveDirectorioFotos(): string
+    {
+        $directorio = '/var/www/Integrador/productos';
+
+        if (!is_dir($directorio)) {
+            mkdir($directorio, 0775, true);
+        }
+
+        return rtrim($directorio, '/');
+    }
+
+    private function guardarFotoProducto(Request $request, ?string $fotoAnterior = null): ?string
+    {
+        if (!$request->hasFile('foto')) {
+            return $fotoAnterior;
+        }
+
+        $archivo = $request->file('foto');
+        $directorio = $this->resolveDirectorioFotos();
+        $extension = strtolower($archivo->getClientOriginalExtension() ?: 'jpg');
+        $nombreArchivo = 'prod_' . time() . '_' . Str::random(10) . '.' . $extension;
+
+        $archivo->move($directorio, $nombreArchivo);
+
+        if ($fotoAnterior) {
+            $rutaAnterior = $directorio . '/' . basename($fotoAnterior);
+            if (is_file($rutaAnterior)) {
+                @unlink($rutaAnterior);
+            }
+        }
+
+        return $nombreArchivo;
+    }
+
     public function get()
     {
         try {
@@ -31,6 +66,7 @@ class ProductoController extends Controller
                 'productos.codigo_barras',
                 'productos.nombre',
                 'productos.precio',
+                'productos.foto',
                 'productos.activo',
                 DB::raw('COALESCE(SUM(v_stock_almacen.stock_actual), 0) as stock')
             )
@@ -41,6 +77,7 @@ class ProductoController extends Controller
                     'productos.codigo_barras',
                     'productos.nombre',
                     'productos.precio',
+                    'productos.foto',
                     'productos.activo'
                 )
                 ->get();
@@ -53,7 +90,8 @@ class ProductoController extends Controller
 
     public function post_or_put(Request $request)
     {
-        $params = json_decode($request->getContent(), true);
+        $raw = $request->getContent();
+        $params = !empty($raw) ? json_decode($raw, true) : $request->except(['foto']);
 
         if (empty($params))
             return ApiResponse::response(status: StatusResponse::INVALID_JSON);
@@ -62,7 +100,8 @@ class ProductoController extends Controller
             'producto_id' => 'nullable|integer|exists:productos,producto_id',
             'codigo_barras' => 'nullable|string|max:100',
             'nombre' => 'required|string|max:150',
-            'precio' => 'required|numeric|min:0'
+            'precio' => 'required|numeric|min:0',
+            'foto' => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048'
         ]);
 
         if ($validator->fails())
@@ -77,21 +116,36 @@ class ProductoController extends Controller
                 return ApiResponse::response(status: StatusResponse::NO_PERMISSION);
 
             if (isset($params->producto_id)) {
-                Producto::find($params->producto_id)->update([
-                    'codigo_barras' => $params->codigo_barras,
-                    'nombre' => $params->nombre,
-                    'precio' => $params->precio
-                ]);
-            } else {
-                Producto::insert([
+                $producto = Producto::find($params->producto_id);
+                $fotoGuardada = $this->guardarFotoProducto($request, $producto->foto);
+
+                $producto->update([
                     'codigo_barras' => $params->codigo_barras,
                     'nombre' => $params->nombre,
                     'precio' => $params->precio,
+                    'foto' => $fotoGuardada
+                ]);
+
+                $productoId = $producto->producto_id;
+            } else {
+                $fotoGuardada = $this->guardarFotoProducto($request, null);
+
+                $productoId = Producto::insertGetId([
+                    'codigo_barras' => $params->codigo_barras,
+                    'nombre' => $params->nombre,
+                    'precio' => $params->precio,
+                    'foto' => $fotoGuardada,
                     'activo' => 1
                 ]);
             }
 
-            return ApiResponse::response(status: StatusResponse::CREATED);
+            return ApiResponse::response(
+                status: StatusResponse::CREATED,
+                data: [
+                    'producto_id' => $productoId,
+                    'foto' => $fotoGuardada
+                ]
+            );
         } catch (Exception $e) {
             return ApiResponse::errorResponse(e: $e->getMessage(), class: $this);
         }
@@ -119,7 +173,16 @@ class ProductoController extends Controller
             if (!User::verificarPermiso($actualUser->usuario_id, $permiso))
                 return ApiResponse::response(status: StatusResponse::NO_PERMISSION);
 
-            Producto::find($params->producto_id)->update([
+            $producto = Producto::find($params->producto_id);
+
+            if ($producto?->foto) {
+                $rutaFoto = $this->resolveDirectorioFotos() . '/' . basename($producto->foto);
+                if (is_file($rutaFoto)) {
+                    @unlink($rutaFoto);
+                }
+            }
+
+            $producto->update([
                 'activo' => 0
             ]);
 

@@ -10,6 +10,7 @@ import AlmacenService from '@/Services/AlmacenService'
 import MovimientoService from '@/Services/MovimientoService'
 import VentaService from '@/Services/VentaService'
 import TurnoCajaService from '@/Services/TurnoCajaService'
+import { getFotoProductoUrl } from '@/Helpers/fotoProducto'
 
 const dialogHandler = new DialogHandler()
 
@@ -24,11 +25,25 @@ const filtroStock = ref('todos')
 const carrito = ref([])
 const pagoCon = ref(null)
 const searchInputRef = ref(null)
+const fotosFallidas = ref(new Set())
 
 const ticketDialog = ref(false)
 const ultimaVenta = ref(null)
 
 const denominaciones = [50, 100, 200, 500]
+
+const urlFoto = (item) => {
+    if (!item?.foto || fotosFallidas.value.has(item.producto_id)) return null
+    return getFotoProductoUrl(item.foto) || null
+}
+
+const marcarFotoFallida = (producto_id) => {
+    const nuevo = new Set(fotosFallidas.value)
+    nuevo.add(producto_id)
+    fotosFallidas.value = nuevo
+}
+
+const inicial = (nombre) => (nombre?.trim().charAt(0) || 'P').toUpperCase()
 
 const loadCatalogoPOS = async () => {
     loading.value = true
@@ -53,6 +68,7 @@ const loadCatalogoPOS = async () => {
             }
         }
 
+        fotosFallidas.value = new Set()
         productos.value = (prodRes.data.dataset || []).map(p => ({
             ...p,
             precio: Number(p.precio) || 0,
@@ -125,6 +141,7 @@ const agregarAlCarrito = (producto) => {
         carrito.value.push({
             producto_id: producto.producto_id,
             nombre: producto.nombre,
+            foto: producto.foto || null,
             precio: Number(producto.precio),
             stock: Number(producto.stock),
             cantidad: 1
@@ -373,7 +390,7 @@ onUnmounted(() => {
                 </div>
 
                 <div v-if="loading" class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3.5">
-                    <div v-for="n in 8" :key="n" class="h-36 rounded-2xl bg-[#111827] border border-slate-800/60 animate-pulse"></div>
+                    <div v-for="n in 8" :key="n" class="h-56 rounded-2xl bg-[#111827] border border-slate-800/60 animate-pulse"></div>
                 </div>
 
                 <div v-else-if="productosFiltrados.length === 0" class="rounded-2xl border border-dashed border-slate-800 bg-[#111827]/60 py-16 px-6 text-center">
@@ -391,22 +408,36 @@ onUnmounted(() => {
                         @click="agregarAlCarrito(prod)"
                         :disabled="prod.stock <= 0 || !almacenVenta || !turnoActual"
                         :class="[
-                            'group relative text-left p-4 rounded-2xl border transition-all duration-150 flex flex-col justify-between min-h-[148px]',
+                            'group relative text-left rounded-2xl border overflow-hidden transition-all duration-150 flex flex-col',
                             prod.stock <= 0 || !almacenVenta || !turnoActual
-                                ? 'bg-[#0F1624]/60 border-slate-800/50 opacity-40 cursor-not-allowed'
+                                ? 'bg-[#0F1624]/60 border-slate-800/50 opacity-40 grayscale cursor-not-allowed'
                                 : cantidadEnCarrito(prod.producto_id) > 0
                                     ? 'bg-emerald-500/10 border-emerald-500/60 shadow-lg shadow-emerald-950/40 cursor-pointer active:scale-[0.97]'
                                     : 'bg-[#111827] border-slate-800/80 hover:border-emerald-500/40 hover:bg-[#151E31] shadow-md shadow-black/20 cursor-pointer active:scale-[0.97]'
                         ]"
                     >
-                        <div class="flex items-start justify-between gap-2 w-full">
+                        <div class="relative w-full aspect-[4/3] bg-[#0F1624] overflow-hidden border-b border-slate-800/80">
+                            <img
+                                v-if="urlFoto(prod)"
+                                :src="urlFoto(prod)"
+                                :alt="prod.nombre"
+                                loading="lazy"
+                                class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                                @error="marcarFotoFallida(prod.producto_id)"
+                            />
+                            <div v-else class="h-full w-full flex items-center justify-center bg-emerald-500/5">
+                                <span class="text-4xl font-black text-emerald-400/60">
+                                    {{ inicial(prod.nombre) }}
+                                </span>
+                            </div>
+
                             <span :class="[
-                                'inline-flex items-center gap-1.5 text-[11px] font-bold px-2 py-0.5 rounded-md border',
+                                'absolute top-2 left-2 inline-flex items-center gap-1.5 text-[11px] font-bold px-2 py-0.5 rounded-md border backdrop-blur-sm',
                                 prod.stock > 5
-                                    ? 'bg-[#090D16] text-slate-300 border-slate-800'
+                                    ? 'bg-[#090D16]/80 text-slate-200 border-slate-700'
                                     : prod.stock > 0
-                                        ? 'bg-amber-500/10 text-amber-400 border-amber-500/20'
-                                        : 'bg-rose-500/10 text-rose-400 border-rose-500/20'
+                                        ? 'bg-amber-950/70 text-amber-300 border-amber-500/30'
+                                        : 'bg-rose-950/70 text-rose-300 border-rose-500/30'
                             ]">
                                 <span :class="[
                                     'h-1.5 w-1.5 rounded-full',
@@ -417,33 +448,35 @@ onUnmounted(() => {
 
                             <span
                                 v-if="cantidadEnCarrito(prod.producto_id) > 0"
-                                class="h-6 min-w-[24px] px-1.5 rounded-lg bg-emerald-500 text-slate-950 text-xs font-extrabold flex items-center justify-center shadow-sm"
+                                class="absolute top-2 right-2 h-6 min-w-[24px] px-1.5 rounded-lg bg-emerald-500 text-slate-950 text-xs font-extrabold flex items-center justify-center shadow-md"
                             >
                                 ×{{ cantidadEnCarrito(prod.producto_id) }}
                             </span>
                         </div>
 
-                        <div class="my-2.5">
-                            <p class="font-semibold text-sm text-slate-100 line-clamp-2 leading-snug">
-                                {{ prod.nombre }}
-                            </p>
-                            <p v-if="prod.codigo_barras" class="text-[11px] font-mono text-slate-500 mt-1 truncate">
-                                {{ prod.codigo_barras }}
-                            </p>
-                        </div>
+                        <div class="p-3 flex flex-col flex-1 justify-between gap-2 w-full">
+                            <div>
+                                <p class="font-semibold text-sm text-slate-100 line-clamp-2 leading-snug">
+                                    {{ prod.nombre }}
+                                </p>
+                                <p v-if="prod.codigo_barras" class="text-[11px] font-mono text-slate-500 mt-1 truncate">
+                                    {{ prod.codigo_barras }}
+                                </p>
+                            </div>
 
-                        <div class="flex items-end justify-between w-full pt-2.5 border-t border-slate-800/80">
-                            <span class="text-lg font-black text-white tabular-nums tracking-tight">
-                                {{ formatCurrency(prod.precio) }}
-                            </span>
-                            <span :class="[
-                                'h-7 w-7 rounded-lg flex items-center justify-center transition-colors',
-                                cantidadEnCarrito(prod.producto_id) > 0
-                                    ? 'bg-emerald-500 text-slate-950'
-                                    : 'bg-slate-800/80 text-slate-400 group-hover:bg-emerald-500 group-hover:text-slate-950'
-                            ]">
-                                <i class="pi pi-plus text-[11px]"></i>
-                            </span>
+                            <div class="flex items-end justify-between w-full pt-2 border-t border-slate-800/80">
+                                <span class="text-lg font-black text-white tabular-nums tracking-tight">
+                                    {{ formatCurrency(prod.precio) }}
+                                </span>
+                                <span :class="[
+                                    'h-7 w-7 rounded-lg flex items-center justify-center transition-colors',
+                                    cantidadEnCarrito(prod.producto_id) > 0
+                                        ? 'bg-emerald-500 text-slate-950'
+                                        : 'bg-slate-800/80 text-slate-400 group-hover:bg-emerald-500 group-hover:text-slate-950'
+                                ]">
+                                    <i class="pi pi-plus text-[11px]"></i>
+                                </span>
+                            </div>
                         </div>
                     </button>
                 </div>
@@ -484,8 +517,19 @@ onUnmounted(() => {
                     <div
                         v-for="item in carrito"
                         :key="item.producto_id"
-                        class="p-3 rounded-2xl bg-[#0F1624] border border-slate-800/80 flex items-center justify-between gap-2"
+                        class="p-2.5 rounded-2xl bg-[#0F1624] border border-slate-800/80 flex items-center justify-between gap-2"
                     >
+                        <div class="h-10 w-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 font-bold text-sm shrink-0 overflow-hidden">
+                            <img
+                                v-if="urlFoto(item)"
+                                :src="urlFoto(item)"
+                                :alt="item.nombre"
+                                class="h-full w-full object-cover"
+                                @error="marcarFotoFallida(item.producto_id)"
+                            />
+                            <span v-else>{{ inicial(item.nombre) }}</span>
+                        </div>
+
                         <div class="min-w-0 flex-1">
                             <p class="text-xs font-bold text-slate-200 truncate">
                                 {{ item.nombre }}

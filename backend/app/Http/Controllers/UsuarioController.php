@@ -50,6 +50,25 @@ class UsuarioController extends Controller
         return $nombreArchivo;
     }
 
+    public function get_UID()
+    {
+        try {
+            $users = User::all();
+
+            $data = $users->map(function ($user) {
+                return [
+                    'nombre_usuario' => $user->nombre_usuario,
+                    'uid' => $user->uid,
+                    'foto_perfil' => $user->foto_perfil,
+                ];
+            });
+
+            return ApiResponse::response(data: $data);
+        } catch (Exception $e) {
+            return ApiResponse::errorResponse(e: $e->getMessage(), class: $this);
+        }
+    }
+
     public function get()
     {
         try {

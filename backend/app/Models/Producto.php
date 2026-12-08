@@ -17,5 +17,6 @@ class Producto extends Model
         'nombre',
         'precio',
         'activo',
+        'foto',
     ];
 }

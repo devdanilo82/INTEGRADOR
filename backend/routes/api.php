@@ -11,12 +11,16 @@ use App\Http\Controllers\MovimientoController;
 use App\Http\Controllers\TurnoCajaController;
 use App\Http\Controllers\UsuarioController;
 use App\Http\Controllers\VentaController;
+use App\Http\Controllers\EstacionController;
 use App\Http\Middleware\Auth;
 use Illuminate\Support\Facades\Route;
 
 Route::post('login', [LoginController::class, 'login']);
 Route::post('login_uid', [LoginController::class, 'login_uid']);
 Route::post('presencia/actualizar', [PresenciaController::class, 'actualizar']);
+
+Route::get('estaciones', [EstacionController::class, 'get']);
+Route::get('usuario/get_UID', [UsuarioController::class, 'get_UID']);
 
 Route::group(['middleware' => [Auth::class]], function () {
     Route::get('checkUser', function () {});
