@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import Button from 'primevue/button'
 import InputNumber from 'primevue/inputnumber'
+import InputText from 'primevue/inputtext'
 import Dialog from 'primevue/dialog'
 import Toast from 'primevue/toast'
 import DialogHandler from '@/Helpers/DialogHandler'
@@ -11,6 +12,7 @@ import MovimientoService from '@/Services/MovimientoService'
 import VentaService from '@/Services/VentaService'
 import TurnoCajaService from '@/Services/TurnoCajaService'
 import { getFotoProductoUrl } from '@/Helpers/fotoProducto'
+import { abrirPdf, normalizarErrorBlob } from '@/Helpers/Archivos'
 
 const dialogHandler = new DialogHandler()
 
@@ -22,15 +24,35 @@ const loading = ref(false)
 const saving = ref(false)
 const busqueda = ref('')
 const filtroStock = ref('todos')
+const filtroCategoria = ref(null)
 const carrito = ref([])
-const pagoCon = ref(null)
 const searchInputRef = ref(null)
 const fotosFallidas = ref(new Set())
 
 const ticketDialog = ref(false)
 const ultimaVenta = ref(null)
+const imprimiendo = ref(false)
+
+// Pagos
+const metodosPago = [
+    { id: 'EFECTIVO', label: 'Efectivo', icon: 'pi pi-money-bill' },
+    { id: 'TARJETA', label: 'Tarjeta', icon: 'pi pi-credit-card' },
+    { id: 'TRANSFERENCIA', label: 'Transferencia', icon: 'pi pi-arrow-right-arrow-left' },
+    { id: 'MIXTO', label: 'Mixto', icon: 'pi pi-th-large' }
+]
+const metodoPago = ref('EFECTIVO')
+const pagoCon = ref(null)
+const pagoMixto = ref({ EFECTIVO: null, TARJETA: null, TRANSFERENCIA: null })
+const referenciaPago = ref('')
+
+// Descuentos
+const descuentoGlobal = ref(0)
+const descuentoDialog = ref(false)
+const descuentoForm = ref({ objetivo: null, tipo: 'monto', valor: null })
 
 const denominaciones = [50, 100, 200, 500]
+
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100
 
 const urlFoto = (item) => {
     if (!item?.foto || fotosFallidas.value.has(item.producto_id)) return null
@@ -44,6 +66,10 @@ const marcarFotoFallida = (producto_id) => {
 }
 
 const inicial = (nombre) => (nombre?.trim().charAt(0) || 'P').toUpperCase()
+
+// Stock bajo = en o por debajo del mínimo configurado; si no hay mínimo se usa 5
+const limiteBajo = (p) => (Number(p.stock_minimo) > 0 ? Number(p.stock_minimo) : 5)
+const esStockBajo = (p) => p.stock > 0 && p.stock <= limiteBajo(p)
 
 const loadCatalogoPOS = async () => {
     loading.value = true
@@ -72,6 +98,8 @@ const loadCatalogoPOS = async () => {
         productos.value = (prodRes.data.dataset || []).map(p => ({
             ...p,
             precio: Number(p.precio) || 0,
+            iva_porcentaje: Number(p.iva_porcentaje ?? 16),
+            stock_minimo: Number(p.stock_minimo) || 0,
             stock: asignado ? (stockMapa[p.producto_id] ?? 0) : 0
         }))
     } catch (e) {
@@ -81,34 +109,100 @@ const loadCatalogoPOS = async () => {
     }
 }
 
+const categorias = computed(() => {
+    const mapa = new Map()
+    for (const p of productos.value) {
+        if (p.categoria_id && !mapa.has(p.categoria_id)) {
+            mapa.set(p.categoria_id, { id: p.categoria_id, nombre: p.categoria, color: p.categoria_color })
+        }
+    }
+    return [...mapa.values()].sort((a, b) => a.nombre.localeCompare(b.nombre))
+})
+
 const productosFiltrados = computed(() => {
     const q = busqueda.value.trim().toLowerCase()
     return productos.value.filter(p => {
+        if (filtroCategoria.value && p.categoria_id !== filtroCategoria.value) return false
         if (filtroStock.value === 'disponibles' && p.stock <= 0) return false
-        if (filtroStock.value === 'bajo' && (p.stock <= 0 || p.stock > 5)) return false
+        if (filtroStock.value === 'bajo' && !esStockBajo(p)) return false
         if (!q) return true
         return p.nombre.toLowerCase().includes(q) ||
             (p.codigo_barras && p.codigo_barras.toLowerCase().includes(q))
     })
 })
 
-const total = computed(() => {
-    return carrito.value.reduce((acc, item) => acc + (item.precio * item.cantidad), 0)
+// ---- Totales ----
+const importeLinea = (item) => round2(item.precio * item.cantidad)
+const netoLinea = (item) => round2(importeLinea(item) - (item.descuento || 0))
+
+const subtotal = computed(() => round2(carrito.value.reduce((acc, i) => acc + importeLinea(i), 0)))
+const descuentoLineas = computed(() => round2(carrito.value.reduce((acc, i) => acc + (i.descuento || 0), 0)))
+const totalSinGlobal = computed(() => round2(subtotal.value - descuentoLineas.value))
+const descuentoGlobalAplicado = computed(() => Math.min(round2(descuentoGlobal.value), totalSinGlobal.value))
+const descuentoTotal = computed(() => round2(descuentoLineas.value + descuentoGlobalAplicado.value))
+const total = computed(() => round2(totalSinGlobal.value - descuentoGlobalAplicado.value))
+
+// IVA contenido en el precio (estimado; el servidor hace el cálculo definitivo)
+const ivaIncluido = computed(() => {
+    if (totalSinGlobal.value <= 0) return 0
+    const factor = total.value / totalSinGlobal.value
+    return round2(carrito.value.reduce((acc, i) => {
+        const tasa = Number(i.iva_porcentaje) || 0
+        const final = netoLinea(i) * factor
+        return acc + (tasa > 0 ? final - final / (1 + tasa / 100) : 0)
+    }, 0))
 })
 
-const totalArticulos = computed(() => {
-    return carrito.value.reduce((acc, item) => acc + item.cantidad, 0)
+const totalArticulos = computed(() => carrito.value.reduce((acc, item) => acc + item.cantidad, 0))
+
+// ---- Pagos ----
+const pagosPayload = computed(() => {
+    const referencia = referenciaPago.value?.trim() || null
+    if (metodoPago.value === 'EFECTIVO') {
+        return [{ metodo: 'EFECTIVO', monto: Number(pagoCon.value) || 0 }]
+    }
+    if (metodoPago.value === 'TARJETA' || metodoPago.value === 'TRANSFERENCIA') {
+        return [{ metodo: metodoPago.value, monto: total.value, referencia }]
+    }
+    return Object.entries(pagoMixto.value)
+        .filter(([, monto]) => Number(monto) > 0)
+        .map(([metodo, monto]) => ({ metodo, monto: Number(monto), referencia: metodo === 'EFECTIVO' ? null : referencia }))
 })
 
-const diferenciaPago = computed(() => {
-    if (pagoCon.value === null) return -total.value
-    return pagoCon.value - total.value
+const montoNoEfectivo = computed(() => round2(pagosPayload.value
+    .filter(p => p.metodo !== 'EFECTIVO')
+    .reduce((acc, p) => acc + p.monto, 0)))
+const montoEfectivo = computed(() => round2(pagosPayload.value
+    .filter(p => p.metodo === 'EFECTIVO')
+    .reduce((acc, p) => acc + p.monto, 0)))
+const faltaEnEfectivo = computed(() => round2(total.value - montoNoEfectivo.value))
+const diferenciaPago = computed(() => round2(montoEfectivo.value - faltaEnEfectivo.value))
+
+const errorPago = computed(() => {
+    if (!carrito.value.length) return ''
+    if (montoNoEfectivo.value > total.value) return 'Tarjeta y transferencia no pueden superar el total'
+    if (diferenciaPago.value < 0) return `Faltan ${formatCurrency(Math.abs(diferenciaPago.value))}`
+    return ''
 })
 
 const puedeCobrar = computed(() => {
-    return Boolean(almacenVenta.value) && Boolean(turnoActual.value) && carrito.value.length > 0 && pagoCon.value !== null && pagoCon.value >= total.value
+    return Boolean(almacenVenta.value) && Boolean(turnoActual.value) && carrito.value.length > 0 &&
+        pagosPayload.value.length > 0 && !errorPago.value
 })
 
+const seleccionarMetodo = (id) => {
+    metodoPago.value = id
+    if (id === 'MIXTO') {
+        pagoMixto.value = { EFECTIVO: null, TARJETA: null, TRANSFERENCIA: null }
+    }
+}
+
+const completarMixtoEnEfectivo = () => {
+    const otros = round2((Number(pagoMixto.value.TARJETA) || 0) + (Number(pagoMixto.value.TRANSFERENCIA) || 0))
+    pagoMixto.value.EFECTIVO = Math.max(0, round2(total.value - otros))
+}
+
+// ---- Carrito ----
 const cantidadEnCarrito = (producto_id) => {
     const item = carrito.value.find(i => i.producto_id === producto_id)
     return item ? item.cantidad : 0
@@ -143,23 +237,38 @@ const agregarAlCarrito = (producto) => {
             nombre: producto.nombre,
             foto: producto.foto || null,
             precio: Number(producto.precio),
+            iva_porcentaje: Number(producto.iva_porcentaje) || 0,
             stock: Number(producto.stock),
-            cantidad: 1
+            cantidad: 1,
+            descuento: 0
         })
     }
+}
+
+// Busca un código exacto; si no existe y el texto solo coincide con un producto, agrega ese
+const procesarCodigo = (codigo) => {
+    const limpio = codigo.trim()
+    if (!limpio) return false
+
+    const exacto = productos.value.find(p => p.codigo_barras && p.codigo_barras === limpio)
+    if (exacto) {
+        agregarAlCarrito(exacto)
+        return true
+    }
+    return false
 }
 
 const buscarPorBarcode = () => {
     const codigo = busqueda.value.trim()
     if (!codigo) return
 
-    const exacto = productos.value.find(p => p.codigo_barras === codigo)
-    if (exacto) {
-        agregarAlCarrito(exacto)
+    if (procesarCodigo(codigo)) {
         busqueda.value = ''
     } else if (productosFiltrados.value.length === 1) {
         agregarAlCarrito(productosFiltrados.value[0])
         busqueda.value = ''
+    } else if (productosFiltrados.value.length === 0) {
+        dialogHandler.showError(`No hay ningún producto con el código "${codigo}"`)
     }
 }
 
@@ -174,6 +283,8 @@ const cambiarCantidad = (item, delta) => {
         return
     }
     item.cantidad = nueva
+    // Si baja la cantidad, el descuento no puede superar el nuevo importe
+    item.descuento = Math.min(item.descuento || 0, importeLinea(item))
 }
 
 const quitarDelCarrito = (producto_id) => {
@@ -183,19 +294,59 @@ const quitarDelCarrito = (producto_id) => {
 const limpiarCarrito = () => {
     carrito.value = []
     pagoCon.value = null
+    pagoMixto.value = { EFECTIVO: null, TARJETA: null, TRANSFERENCIA: null }
+    referenciaPago.value = ''
+    descuentoGlobal.value = 0
+    metodoPago.value = 'EFECTIVO'
 }
 
+// ---- Descuentos ----
+const abrirDescuento = (item = null) => {
+    const actual = item ? (item.descuento || 0) : descuentoGlobal.value
+    descuentoForm.value = { objetivo: item, tipo: 'monto', valor: actual || null }
+    descuentoDialog.value = true
+}
+
+const baseDescuento = computed(() => {
+    const item = descuentoForm.value.objetivo
+    return item ? importeLinea(item) : totalSinGlobal.value
+})
+
+const montoDescuentoForm = computed(() => {
+    const valor = Number(descuentoForm.value.valor) || 0
+    const monto = descuentoForm.value.tipo === 'porcentaje' ? baseDescuento.value * valor / 100 : valor
+    return round2(Math.min(Math.max(monto, 0), baseDescuento.value))
+})
+
+const aplicarDescuento = () => {
+    const item = descuentoForm.value.objetivo
+    if (item) {
+        item.descuento = montoDescuentoForm.value
+    } else {
+        descuentoGlobal.value = montoDescuentoForm.value
+    }
+    descuentoDialog.value = false
+}
+
+const quitarDescuento = () => {
+    descuentoForm.value.valor = 0
+    aplicarDescuento()
+}
+
+// ---- Cobro ----
 const cobrar = async () => {
     if (!puedeCobrar.value || saving.value) return
 
     saving.value = true
     try {
         const payload = {
-            pago_con: pagoCon.value,
             items: carrito.value.map(i => ({
                 producto_id: i.producto_id,
-                cantidad: i.cantidad
-            }))
+                cantidad: i.cantidad,
+                descuento: i.descuento || 0
+            })),
+            descuento_global: descuentoGlobalAplicado.value,
+            pagos: pagosPayload.value
         }
         const response = await VentaService.post(payload)
         ultimaVenta.value = response.data.dataset
@@ -214,76 +365,70 @@ const cerrarTicket = () => {
     searchInputRef.value?.focus()
 }
 
+const imprimirTicket = async (venta) => {
+    if (!venta) return
+    imprimiendo.value = true
+    try {
+        const res = await VentaService.ticket(venta.venta_id)
+        abrirPdf(res.data)
+    } catch (e) {
+        dialogHandler.handleError(await normalizarErrorBlob(e))
+    } finally {
+        imprimiendo.value = false
+    }
+}
+
+// ---- Lector de código de barras USB ----
+// El lector "teclea" el código muy rápido y termina con Enter. Si el foco no está en
+// ningún campo de texto, se capturan esas teclas y se agrega el producto directamente.
+let bufferLector = ''
+let ultimaTecla = 0
+
+const esCampoEditable = (el) => {
+    if (!el) return false
+    const tag = el.tagName
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
+}
+
 const handleKeydown = (e) => {
     if (e.key === 'F2') {
         e.preventDefault()
         searchInputRef.value?.focus()
-    } else if (e.key === 'F9' && puedeCobrar.value) {
+        return
+    }
+    if (e.key === 'F9' && puedeCobrar.value) {
         e.preventDefault()
         cobrar()
+        return
     }
+
+    if (esCampoEditable(e.target) || descuentoDialog.value || ticketDialog.value) return
+    if (e.ctrlKey || e.altKey || e.metaKey) return
+
+    const ahora = performance.now()
+    if (ahora - ultimaTecla > 80) bufferLector = ''
+    ultimaTecla = ahora
+
+    if (e.key === 'Enter') {
+        if (bufferLector.length >= 3) {
+            e.preventDefault()
+            const codigo = bufferLector
+            if (!procesarCodigo(codigo)) {
+                dialogHandler.showError(`No hay ningún producto con el código "${codigo}"`)
+            }
+        }
+        bufferLector = ''
+        return
+    }
+
+    if (e.key.length === 1) bufferLector += e.key
 }
 
 const formatCurrency = (value) => {
     return Number(value || 0).toLocaleString('es-MX', { style: 'currency', currency: 'MXN' })
 }
 
-const formatDate = (value) => {
-    if (!value) return ''
-    return new Date(value).toLocaleString('es-MX', {
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit'
-    })
-}
-
-const imprimirRecibo = (venta) => {
-    const win = window.open('', '_blank', 'width=380,height=600')
-    const filas = (venta.detalles || []).map(d => `
-        <tr>
-            <td>${d.cantidad}x ${d.nombre_producto}</td>
-            <td style="text-align:right">${formatCurrency(d.subtotal)}</td>
-        </tr>
-    `).join('')
-
-    win.document.write(`
-        <html>
-        <head>
-            <title>Ticket #${venta.venta_id}</title>
-            <style>
-                body { font-family: monospace; width: 280px; margin: 0 auto; padding: 12px; font-size: 12px; color: #000; }
-                h2 { text-align: center; margin: 0 0 4px 0; font-size: 16px; }
-                .center { text-align: center; }
-                .line { border-top: 1px dashed #000; margin: 8px 0; }
-                table { width: 100%; border-collapse: collapse; }
-                td { padding: 3px 0; vertical-align: top; }
-                .totales td { font-weight: bold; }
-            </style>
-        </head>
-        <body>
-            <h2>TICKET DE VENTA</h2>
-            <div class="center">Folio: #${venta.venta_id}</div>
-            <div class="center">${formatDate(venta.fecha)}</div>
-            <div class="line"></div>
-            <table>${filas}</table>
-            <div class="line"></div>
-            <table class="totales">
-                <tr><td>TOTAL</td><td style="text-align:right">${formatCurrency(venta.total)}</td></tr>
-                <tr><td>PAGO CON</td><td style="text-align:right">${formatCurrency(venta.pago_con)}</td></tr>
-                <tr><td>CAMBIO</td><td style="text-align:right">${formatCurrency(venta.cambio)}</td></tr>
-            </table>
-            <div class="line"></div>
-            <div class="center">Gracias por su compra</div>
-        </body>
-        </html>
-    `)
-    win.document.close()
-    win.focus()
-    win.print()
-    win.close()
-}
+const nombreMetodo = (metodo) => metodosPago.find(m => m.id === metodo)?.label || metodo
 
 onMounted(() => {
     loadCatalogoPOS()
@@ -332,7 +477,7 @@ onUnmounted(() => {
                             ref="searchInputRef"
                             v-model="busqueda"
                             type="text"
-                            placeholder="Escanear código de barras o buscar producto..."
+                            placeholder="Escanea con el lector o busca por nombre / código..."
                             class="w-full h-14 pl-12 pr-24 rounded-2xl bg-[#111827] border border-slate-800 text-slate-100 placeholder:text-slate-500 text-sm font-medium shadow-lg shadow-black/20 focus:outline-none focus:border-emerald-500/70 focus:ring-4 focus:ring-emerald-500/10 transition-all"
                             @keyup.enter="buscarPorBarcode"
                         />
@@ -389,6 +534,36 @@ onUnmounted(() => {
                     </div>
                 </div>
 
+                <div v-if="categorias.length" class="flex items-center gap-1.5 overflow-x-auto pb-1 -mt-2">
+                    <button
+                        type="button"
+                        @click="filtroCategoria = null"
+                        :class="[
+                            'shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer',
+                            !filtroCategoria
+                                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                                : 'bg-[#0F1624] text-slate-400 border-slate-800 hover:text-slate-200'
+                        ]"
+                    >
+                        Todas las categorías
+                    </button>
+                    <button
+                        v-for="cat in categorias"
+                        :key="cat.id"
+                        type="button"
+                        @click="filtroCategoria = filtroCategoria === cat.id ? null : cat.id"
+                        :class="[
+                            'shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer',
+                            filtroCategoria === cat.id
+                                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                                : 'bg-[#0F1624] text-slate-400 border-slate-800 hover:text-slate-200'
+                        ]"
+                    >
+                        <span class="h-2 w-2 rounded-full" :style="{ backgroundColor: cat.color || '#64748b' }"></span>
+                        {{ cat.nombre }}
+                    </button>
+                </div>
+
                 <div v-if="loading" class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3.5">
                     <div v-for="n in 8" :key="n" class="h-56 rounded-2xl bg-[#111827] border border-slate-800/60 animate-pulse"></div>
                 </div>
@@ -433,15 +608,15 @@ onUnmounted(() => {
 
                             <span :class="[
                                 'absolute top-2 left-2 inline-flex items-center gap-1.5 text-[11px] font-bold px-2 py-0.5 rounded-md border backdrop-blur-sm',
-                                prod.stock > 5
-                                    ? 'bg-[#090D16]/80 text-slate-200 border-slate-700'
-                                    : prod.stock > 0
+                                prod.stock <= 0
+                                    ? 'bg-rose-950/70 text-rose-300 border-rose-500/30'
+                                    : esStockBajo(prod)
                                         ? 'bg-amber-950/70 text-amber-300 border-amber-500/30'
-                                        : 'bg-rose-950/70 text-rose-300 border-rose-500/30'
+                                        : 'bg-[#090D16]/80 text-slate-200 border-slate-700'
                             ]">
                                 <span :class="[
                                     'h-1.5 w-1.5 rounded-full',
-                                    prod.stock > 5 ? 'bg-emerald-400' : prod.stock > 0 ? 'bg-amber-400' : 'bg-rose-400'
+                                    prod.stock <= 0 ? 'bg-rose-400' : esStockBajo(prod) ? 'bg-amber-400' : 'bg-emerald-400'
                                 ]"></span>
                                 {{ prod.stock }}
                             </span>
@@ -537,6 +712,17 @@ onUnmounted(() => {
                             <p class="text-[11px] text-slate-500 tabular-nums mt-0.5">
                                 {{ formatCurrency(item.precio) }} c/u
                             </p>
+                            <button
+                                type="button"
+                                @click="abrirDescuento(item)"
+                                :class="[
+                                    'mt-0.5 text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer',
+                                    item.descuento > 0 ? 'text-amber-400' : 'text-slate-500 hover:text-slate-300'
+                                ]"
+                            >
+                                <i class="pi pi-percentage text-[9px]"></i>
+                                {{ item.descuento > 0 ? `-${formatCurrency(item.descuento)}` : 'Descuento' }}
+                            </button>
                         </div>
 
                         <div class="flex items-center gap-1 bg-[#090D16] p-1 rounded-xl border border-slate-800">
@@ -558,22 +744,72 @@ onUnmounted(() => {
                         </div>
 
                         <div class="text-right w-20">
-                            <span class="text-sm font-bold text-emerald-400 tabular-nums">
-                                {{ formatCurrency(item.precio * item.cantidad) }}
+                            <span class="text-sm font-bold text-emerald-400 tabular-nums block">
+                                {{ formatCurrency(netoLinea(item)) }}
+                            </span>
+                            <span v-if="item.descuento > 0" class="text-[10px] text-slate-500 line-through tabular-nums">
+                                {{ formatCurrency(importeLinea(item)) }}
                             </span>
                         </div>
                     </div>
                 </div>
 
                 <div class="p-5 bg-[#0F1624] border-t border-slate-800/80 space-y-4">
-                    <div class="flex items-end justify-between">
+                    <div class="space-y-1.5 text-xs tabular-nums">
+                        <div class="flex justify-between text-slate-400">
+                            <span>Subtotal</span>
+                            <span class="text-slate-200">{{ formatCurrency(subtotal) }}</span>
+                        </div>
+                        <div class="flex justify-between items-center text-slate-400">
+                            <button
+                                type="button"
+                                :disabled="!carrito.length"
+                                @click="abrirDescuento()"
+                                class="inline-flex items-center gap-1 hover:text-amber-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                            >
+                                <i class="pi pi-percentage text-[10px]"></i>
+                                Descuentos
+                                <span v-if="descuentoGlobalAplicado > 0" class="text-[10px] text-amber-400">
+                                    (general {{ formatCurrency(descuentoGlobalAplicado) }})
+                                </span>
+                            </button>
+                            <span :class="descuentoTotal > 0 ? 'text-amber-400' : 'text-slate-500'">
+                                -{{ formatCurrency(descuentoTotal) }}
+                            </span>
+                        </div>
+                        <div class="flex justify-between text-slate-500">
+                            <span>IVA incluido</span>
+                            <span>{{ formatCurrency(ivaIncluido) }}</span>
+                        </div>
+                    </div>
+
+                    <div class="flex items-end justify-between pt-3 border-t border-slate-800/80">
                         <span class="text-[11px] font-bold uppercase tracking-widest text-slate-400">Total</span>
                         <span class="text-3xl font-black text-white tabular-nums tracking-tight leading-none">
                             {{ formatCurrency(total) }}
                         </span>
                     </div>
 
-                    <div class="space-y-2.5">
+                    <div class="grid grid-cols-4 gap-1 bg-[#090D16] p-1 rounded-xl border border-slate-800">
+                        <button
+                            v-for="m in metodosPago"
+                            :key="m.id"
+                            type="button"
+                            @click="seleccionarMetodo(m.id)"
+                            :class="[
+                                'py-1.5 rounded-lg text-[10px] font-bold flex flex-col items-center gap-0.5 transition-colors cursor-pointer',
+                                metodoPago === m.id
+                                    ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                            ]"
+                        >
+                            <i :class="[m.icon, 'text-xs']"></i>
+                            {{ m.label }}
+                        </button>
+                    </div>
+
+                    <!-- Efectivo -->
+                    <div v-if="metodoPago === 'EFECTIVO'" class="space-y-2.5">
                         <div class="flex items-center justify-between">
                             <label class="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                                 Efectivo recibido
@@ -618,6 +854,55 @@ onUnmounted(() => {
                         </div>
                     </div>
 
+                    <!-- Tarjeta / Transferencia -->
+                    <div v-else-if="metodoPago === 'TARJETA' || metodoPago === 'TRANSFERENCIA'" class="space-y-2">
+                        <div class="flex justify-between text-xs text-slate-400">
+                            <span>Se cobra el total con {{ nombreMetodo(metodoPago).toLowerCase() }}</span>
+                            <span class="font-bold text-white tabular-nums">{{ formatCurrency(total) }}</span>
+                        </div>
+                        <InputText
+                            v-model="referenciaPago"
+                            class="w-full !text-sm"
+                            maxlength="100"
+                            :placeholder="metodoPago === 'TARJETA' ? 'Autorización / últimos 4 dígitos (opcional)' : 'Referencia de transferencia (opcional)'"
+                        />
+                    </div>
+
+                    <!-- Mixto -->
+                    <div v-else class="space-y-2">
+                        <div v-for="metodo in ['TARJETA', 'TRANSFERENCIA', 'EFECTIVO']" :key="metodo"
+                            class="flex items-center gap-2">
+                            <span class="w-28 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                                {{ nombreMetodo(metodo) }}
+                            </span>
+                            <InputNumber
+                                v-model="pagoMixto[metodo]"
+                                mode="currency"
+                                currency="MXN"
+                                locale="es-MX"
+                                :min="0"
+                                placeholder="$0.00"
+                                class="flex-1"
+                                inputClass="w-full !py-1.5 !text-sm tabular-nums"
+                            />
+                        </div>
+                        <InputText v-model="referenciaPago" class="w-full !text-sm" maxlength="100"
+                            placeholder="Referencia de tarjeta / transferencia (opcional)" />
+                        <div class="flex items-center justify-between text-xs">
+                            <button type="button" @click="completarMixtoEnEfectivo"
+                                class="text-emerald-400 hover:text-emerald-300 font-semibold cursor-pointer">
+                                Completar resto en efectivo
+                            </button>
+                            <span v-if="!errorPago && carrito.length" class="font-bold text-emerald-400 tabular-nums">
+                                Cambio: {{ formatCurrency(diferenciaPago) }}
+                            </span>
+                        </div>
+                    </div>
+
+                    <p v-if="errorPago && metodoPago !== 'EFECTIVO'" class="text-xs font-semibold text-amber-400">
+                        {{ errorPago }}
+                    </p>
+
                     <button
                         type="button"
                         :disabled="!puedeCobrar || saving"
@@ -651,12 +936,20 @@ onUnmounted(() => {
             </template>
 
             <div v-if="ultimaVenta" class="bg-[#090D16] rounded-xl p-4 space-y-2.5 text-sm border border-slate-800 tabular-nums">
+                <div v-if="Number(ultimaVenta.descuento) > 0" class="flex justify-between text-slate-400">
+                    <span>Descuento</span>
+                    <span class="text-amber-400">-{{ formatCurrency(ultimaVenta.descuento) }}</span>
+                </div>
                 <div class="flex justify-between text-slate-400">
                     <span>Total</span>
                     <span class="font-bold text-white">{{ formatCurrency(ultimaVenta.total) }}</span>
                 </div>
+                <div v-for="pago in ultimaVenta.pagos" :key="pago.pago_id" class="flex justify-between text-slate-400">
+                    <span>{{ nombreMetodo(pago.metodo) }}</span>
+                    <span class="text-slate-200">{{ formatCurrency(pago.monto) }}</span>
+                </div>
                 <div class="flex justify-between text-slate-400">
-                    <span>Pago con</span>
+                    <span>Recibido</span>
                     <span class="text-slate-200">{{ formatCurrency(ultimaVenta.pago_con) }}</span>
                 </div>
                 <div class="flex justify-between text-slate-400 pt-2.5 border-t border-slate-800">
@@ -668,9 +961,63 @@ onUnmounted(() => {
             <template #footer>
                 <div class="flex justify-end gap-2 pt-3 border-t border-slate-800 mt-2">
                     <Button label="Cerrar" text severity="secondary" @click="cerrarTicket" />
-                    <Button label="Imprimir ticket" icon="pi pi-print"
+                    <Button label="Imprimir ticket" icon="pi pi-print" :loading="imprimiendo"
                         class="bg-emerald-600 hover:bg-emerald-500 border-none text-white"
-                        @click="imprimirRecibo(ultimaVenta)" />
+                        @click="imprimirTicket(ultimaVenta)" />
+                </div>
+            </template>
+        </Dialog>
+
+        <Dialog v-model:visible="descuentoDialog" modal :closable="false" :style="{ width: '90vw', maxWidth: '380px' }">
+            <template #header>
+                <div class="flex items-center gap-3">
+                    <div class="h-10 w-10 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center">
+                        <i class="pi pi-percentage text-lg" />
+                    </div>
+                    <div>
+                        <h2 class="text-base font-bold text-white">
+                            {{ descuentoForm.objetivo ? 'Descuento al producto' : 'Descuento general' }}
+                        </h2>
+                        <p class="text-xs text-slate-400">
+                            {{ descuentoForm.objetivo ? descuentoForm.objetivo.nombre : 'Se reparte entre todos los productos' }}
+                            · Base {{ formatCurrency(baseDescuento) }}
+                        </p>
+                    </div>
+                </div>
+            </template>
+
+            <div class="space-y-4 pt-2">
+                <div class="grid grid-cols-2 gap-1 bg-[#090D16] p-1 rounded-xl border border-slate-800">
+                    <button type="button" @click="descuentoForm.tipo = 'monto'" :class="[
+                        'py-1.5 rounded-lg text-xs font-bold cursor-pointer',
+                        descuentoForm.tipo === 'monto' ? 'bg-amber-500/15 text-amber-300' : 'text-slate-400'
+                    ]">Monto ($)</button>
+                    <button type="button" @click="descuentoForm.tipo = 'porcentaje'" :class="[
+                        'py-1.5 rounded-lg text-xs font-bold cursor-pointer',
+                        descuentoForm.tipo === 'porcentaje' ? 'bg-amber-500/15 text-amber-300' : 'text-slate-400'
+                    ]">Porcentaje (%)</button>
+                </div>
+
+                <InputNumber v-if="descuentoForm.tipo === 'monto'" v-model="descuentoForm.valor" mode="currency"
+                    currency="MXN" locale="es-MX" :min="0" :max="baseDescuento" class="w-full" inputClass="w-full"
+                    autofocus @keyup.enter="aplicarDescuento" />
+                <InputNumber v-else v-model="descuentoForm.valor" suffix=" %" :min="0" :max="100"
+                    :maxFractionDigits="2" class="w-full" inputClass="w-full" autofocus @keyup.enter="aplicarDescuento" />
+
+                <div class="flex justify-between text-sm tabular-nums px-1">
+                    <span class="text-slate-400">Descuento a aplicar</span>
+                    <span class="font-bold text-amber-400">-{{ formatCurrency(montoDescuentoForm) }}</span>
+                </div>
+            </div>
+
+            <template #footer>
+                <div class="flex justify-between gap-2 pt-3 border-t border-slate-800 mt-2 w-full">
+                    <Button label="Quitar" text severity="danger" @click="quitarDescuento" />
+                    <div class="flex gap-2">
+                        <Button label="Cancelar" text severity="secondary" @click="descuentoDialog = false" />
+                        <Button label="Aplicar" icon="pi pi-check"
+                            class="bg-emerald-600 hover:bg-emerald-500 border-none text-white" @click="aplicarDescuento" />
+                    </div>
                 </div>
             </template>
         </Dialog>

@@ -18,5 +18,14 @@ class Producto extends Model
         'precio',
         'activo',
         'foto',
+        'categoria_id',
+        'costo',
+        'iva_porcentaje',
+        'stock_minimo',
     ];
+
+    public function categoria()
+    {
+        return $this->belongsTo(Categoria::class, 'categoria_id', 'categoria_id');
+    }
 }

@@ -13,4 +13,10 @@ export default {
     historial() {
         return axios.get('turno_caja/historial')
     },
+    movimientos(turnoId = null) {
+        return axios.get('turno_caja/movimientos', { params: turnoId ? { turno_id: turnoId } : {} })
+    },
+    registrarMovimiento(data) {
+        return axios.post('turno_caja/movimiento', data)
+    },
 }

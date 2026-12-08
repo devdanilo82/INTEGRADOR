@@ -17,5 +17,9 @@ class VentaDetalle extends Model
         'cantidad',
         'precio_unitario',
         'subtotal',
+        'descuento',
+        'iva_porcentaje',
+        'impuesto',
+        'costo_unitario',
     ];
 }

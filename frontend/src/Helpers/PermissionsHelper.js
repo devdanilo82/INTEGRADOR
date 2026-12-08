@@ -7,6 +7,8 @@ export const permissions = {
     ALMACENES: 4,
     CONCEPTOS: 5,
     MOVIMIENTOS: 6,
+    REPORTES: 7,
+    ESTACIONES: 8,
 }
 
 export const checkPermissions = [
@@ -17,4 +19,6 @@ export const checkPermissions = [
     '/checkAlmacenes',
     '/checkConceptos',
     '/checkMovimientos',
+    '/checkReportes',
+    '/checkEstaciones',
 ]

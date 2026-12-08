@@ -100,4 +100,28 @@ class CheckController extends Controller
             return ApiResponse::errorResponse(e: $e->getMessage(), class: $this);
         }
     }
+
+    public function checkReportes()
+    {
+        return $this->check(PermissionsConstants::REPORTES);
+    }
+
+    public function checkEstaciones()
+    {
+        return $this->check(PermissionsConstants::ESTACIONES);
+    }
+
+    private function check(string $permiso)
+    {
+        try {
+            $actualUser = \Illuminate\Support\Facades\Auth::getUser();
+
+            if (!User::verificarPermiso($actualUser->usuario_id, $permiso))
+                return ApiResponse::response(status: StatusResponse::NO_PERMISSION);
+
+            return ApiResponse::response();
+        } catch (Exception $e) {
+            return ApiResponse::errorResponse(e: $e->getMessage(), class: $this);
+        }
+    }
 }

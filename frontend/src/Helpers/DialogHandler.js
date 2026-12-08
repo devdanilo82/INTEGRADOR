@@ -36,7 +36,11 @@ class DialogHandler {
       }
     }
 
-    const message = responseMessages[e.response?.data?.status] || 'Ocurrió un error'
+    // Los errores de negocio (stock insuficiente, pago incompleto...) traen su propio mensaje
+    const data = e.response?.data
+    const message = (data?.status === 'bad_request' && data?.message)
+      ? data.message
+      : responseMessages[data?.status] || 'Ocurrió un error'
     this.showError(message)
   }
 }

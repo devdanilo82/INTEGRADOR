@@ -4,6 +4,9 @@ namespace App\Http\Controllers;
 
 use Exception;
 use App\Models\Almacen;
+use App\Models\MovimientoCaja;
+use App\Services\CajaService;
+use Illuminate\Support\Facades\DB;
 use App\Models\TurnoCaja;
 use App\Models\User;
 use App\Models\Venta;
@@ -35,26 +38,13 @@ class TurnoCajaController extends Controller
                 return ApiResponse::response(data: null);
             }
 
-            $stats = Venta::where('turno_id', $turno->turno_id)
-                ->selectRaw('COUNT(*) as cantidad_ventas, COALESCE(SUM(total), 0) as ventas_totales')
-                ->first();
-
-            $montoInicial = (float) $turno->monto_inicial;
-            $ventasTotales = (float) ($stats->ventas_totales ?? 0);
-            $cantidadVentas = (int) ($stats->cantidad_ventas ?? 0);
-            $montoEsperado = $montoInicial + $ventasTotales;
-
-            $data = [
+            $data = array_merge([
                 'turno_id' => $turno->turno_id,
                 'usuario_id' => $turno->usuario_id,
                 'almacen_id' => $turno->almacen_id,
-                'monto_inicial' => $montoInicial,
                 'fecha_apertura' => $turno->fecha_apertura,
                 'estado' => $turno->estado,
-                'cantidad_ventas' => $cantidadVentas,
-                'ventas_totales' => $ventasTotales,
-                'monto_esperado' => $montoEsperado
-            ];
+            ], CajaService::resumenTurno($turno));
 
             return ApiResponse::response(data: $data);
         } catch (Exception $e) {
@@ -117,17 +107,14 @@ class TurnoCajaController extends Controller
                 'estado' => 'ABIERTO'
             ]);
 
-            $data = [
+            $turno = $turno->fresh();
+            $data = array_merge([
                 'turno_id' => $turno->turno_id,
                 'usuario_id' => $turno->usuario_id,
                 'almacen_id' => $turno->almacen_id,
-                'monto_inicial' => (float) $turno->monto_inicial,
                 'fecha_apertura' => $turno->fecha_apertura,
                 'estado' => $turno->estado,
-                'cantidad_ventas' => 0,
-                'ventas_totales' => 0.0,
-                'monto_esperado' => (float) $turno->monto_inicial
-            ];
+            ], CajaService::resumenTurno($turno));
 
             return ApiResponse::response(data: $data, status: StatusResponse::CREATED);
         } catch (Exception $e) {
@@ -181,22 +168,21 @@ class TurnoCajaController extends Controller
                 );
             }
 
-            $stats = Venta::where('turno_id', $turno->turno_id)
-                ->selectRaw('COUNT(*) as cantidad_ventas, COALESCE(SUM(total), 0) as ventas_totales')
-                ->first();
-
-            $montoInicial = (float) $turno->monto_inicial;
-            $ventasTotales = (float) ($stats->ventas_totales ?? 0);
-            $cantidadVentas = (int) ($stats->cantidad_ventas ?? 0);
-            $montoEsperado = $montoInicial + $ventasTotales;
+            $resumen = CajaService::resumenTurno($turno);
             $montoContado = (float) $params->monto_contado;
-            $diferencia = $montoContado - $montoEsperado;
+            $diferencia = round($montoContado - $resumen['monto_esperado'], 2);
 
             $turno->update([
                 'fecha_cierre' => now(),
-                'cantidad_ventas' => $cantidadVentas,
-                'ventas_totales' => $ventasTotales,
-                'monto_esperado' => $montoEsperado,
+                'cantidad_ventas' => $resumen['cantidad_ventas'],
+                'cantidad_canceladas' => $resumen['cantidad_canceladas'],
+                'ventas_totales' => $resumen['ventas_totales'],
+                'efectivo_ventas' => $resumen['efectivo_ventas'],
+                'tarjeta_ventas' => $resumen['tarjeta_ventas'],
+                'transferencia_ventas' => $resumen['transferencia_ventas'],
+                'entradas_efectivo' => $resumen['entradas_efectivo'],
+                'salidas_efectivo' => $resumen['salidas_efectivo'],
+                'monto_esperado' => $resumen['monto_esperado'],
                 'monto_contado' => $montoContado,
                 'diferencia' => $diferencia,
                 'observaciones_cierre' => isset($params->observaciones_cierre) ? trim($params->observaciones_cierre) : null,
@@ -230,6 +216,104 @@ class TurnoCajaController extends Controller
                 ->orderBy('turnos_caja.fecha_cierre', 'desc')
                 ->orderBy('turnos_caja.turno_id', 'desc')
                 ->get();
+
+            return ApiResponse::response(data: $data);
+        } catch (Exception $e) {
+            return ApiResponse::errorResponse(e: $e->getMessage(), class: $this);
+        }
+    }
+
+    /*
+     * Registra una entrada (p. ej. cambio extra) o salida de efectivo (retiro, gasto)
+     * en el turno abierto del usuario.
+     */
+    public function movimiento(Request $request)
+    {
+        $params = json_decode($request->getContent(), true);
+
+        if (empty($params))
+            return ApiResponse::response(status: StatusResponse::INVALID_JSON);
+
+        $validator = Validator::make($params, [
+            'tipo' => 'required|in:ENTRADA,SALIDA',
+            'monto' => 'required|numeric|min:0.01|max:99999999',
+            'concepto' => 'required|string|min:3|max:150'
+        ]);
+
+        if ($validator->fails())
+            return ApiResponse::errorResponse(e: Utils::formatParameterErrors($validator->errors()->toArray()), class: $this, code: 400);
+
+        try {
+            $actualUser = \Illuminate\Support\Facades\Auth::getUser();
+
+            if (!User::verificarPermiso($actualUser->usuario_id, PermissionsConstants::VENTAS)) {
+                return ApiResponse::response(status: StatusResponse::NO_PERMISSION);
+            }
+
+            $resultado = DB::transaction(function () use ($params, $actualUser) {
+                $turno = TurnoCaja::where('usuario_id', $actualUser->usuario_id)
+                    ->where('estado', 'ABIERTO')
+                    ->lockForUpdate()
+                    ->first();
+
+                if (!$turno)
+                    return 'No tienes un turno de caja abierto';
+
+                $monto = round((float) $params['monto'], 2);
+
+                if ($params['tipo'] === 'SALIDA') {
+                    $disponible = CajaService::resumenTurno($turno)['monto_esperado'];
+                    if ($monto > $disponible)
+                        return 'No hay suficiente efectivo en caja (disponible: $' . number_format($disponible, 2) . ')';
+                }
+
+                MovimientoCaja::create([
+                    'turno_id' => $turno->turno_id,
+                    'usuario_id' => $actualUser->usuario_id,
+                    'tipo' => $params['tipo'],
+                    'monto' => $monto,
+                    'concepto' => trim($params['concepto']),
+                ]);
+
+                return null;
+            });
+
+            if (is_string($resultado))
+                return ApiResponse::errorResponse(e: $resultado, class: $this, code: 400);
+
+            return ApiResponse::response(status: StatusResponse::CREATED);
+        } catch (Exception $e) {
+            return ApiResponse::errorResponse(e: $e->getMessage(), class: $this);
+        }
+    }
+
+    /*
+     * Lista las entradas y salidas de efectivo de un turno (por defecto, el abierto del usuario).
+     */
+    public function movimientos(Request $request)
+    {
+        try {
+            $actualUser = \Illuminate\Support\Facades\Auth::getUser();
+
+            if (!User::verificarPermiso($actualUser->usuario_id, PermissionsConstants::VENTAS)) {
+                return ApiResponse::response(status: StatusResponse::NO_PERMISSION);
+            }
+
+            $turnoId = $request->query('turno_id');
+
+            if (!$turnoId) {
+                $turnoId = TurnoCaja::where('usuario_id', $actualUser->usuario_id)
+                    ->where('estado', 'ABIERTO')
+                    ->value('turno_id');
+            }
+
+            if (!$turnoId)
+                return ApiResponse::response(data: []);
+
+            $data = MovimientoCaja::leftJoin('usuarios', 'movimientos_caja.usuario_id', '=', 'usuarios.usuario_id')
+                ->where('movimientos_caja.turno_id', $turnoId)
+                ->orderBy('movimientos_caja.fecha', 'desc')
+                ->get(['movimientos_caja.*', 'usuarios.nombre_usuario as usuario']);
 
             return ApiResponse::response(data: $data);
         } catch (Exception $e) {

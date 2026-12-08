@@ -7,6 +7,8 @@ use Illuminate\Http\Request;
 use App\Http\Helpers\ApiResponse;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Controller;
+use App\Models\TurnoCaja;
+use App\Services\CajaService;
 
 class DashboardController extends Controller
 {
@@ -15,16 +17,44 @@ class DashboardController extends Controller
         try {
             $anio = (int) $request->query('anio', now()->year);
 
+            // Las ventas canceladas no cuentan en los totales
             $resumenVentas = DB::table('ventas')
-                ->selectRaw('COUNT(*) as cantidad_ventas, COALESCE(SUM(total), 0) as total_vendido')
+                ->where('estado', 'COMPLETADA')
+                ->selectRaw('COUNT(*) as cantidad_ventas, COALESCE(SUM(total), 0) as total_vendido, COALESCE(SUM(total - costo_total), 0) as utilidad')
                 ->first();
 
             $ventasHoy = DB::table('ventas')
                 ->whereDate('fecha', today())
-                ->selectRaw('COUNT(*) as cantidad_ventas, COALESCE(SUM(total), 0) as total_vendido')
+                ->selectRaw("
+                    SUM(estado = 'COMPLETADA') as cantidad_ventas,
+                    SUM(estado = 'CANCELADA') as canceladas,
+                    COALESCE(SUM(CASE WHEN estado = 'COMPLETADA' THEN total END), 0) as total_vendido,
+                    COALESCE(SUM(CASE WHEN estado = 'COMPLETADA' THEN total - costo_total END), 0) as utilidad
+                ")
                 ->first();
 
-            $unidadesVendidas = (int) DB::table('venta_detalles')->sum('cantidad');
+            $unidadesVendidas = (int) DB::table('venta_detalles')
+                ->join('ventas', 'ventas.venta_id', '=', 'venta_detalles.venta_id')
+                ->where('ventas.estado', 'COMPLETADA')
+                ->sum('venta_detalles.cantidad');
+
+            $stockBajoQuery = DB::table('productos as p')
+                ->leftJoin('v_stock_almacen as s', 's.producto_id', '=', 'p.producto_id')
+                ->where('p.activo', 1)
+                ->where('p.stock_minimo', '>', 0)
+                ->groupBy('p.producto_id', 'p.nombre', 'p.stock_minimo')
+                ->havingRaw('COALESCE(SUM(s.stock_actual), 0) <= p.stock_minimo')
+                ->selectRaw('p.producto_id, p.nombre, p.stock_minimo, COALESCE(SUM(s.stock_actual), 0) as stock');
+
+            $stockBajo = (clone $stockBajoQuery)
+                ->orderByRaw('COALESCE(SUM(s.stock_actual), 0) - p.stock_minimo')
+                ->get()
+                ->map(fn($r) => [
+                    'producto_id' => (int) $r->producto_id,
+                    'nombre' => $r->nombre,
+                    'stock' => (int) $r->stock,
+                    'stock_minimo' => (int) $r->stock_minimo,
+                ]);
 
             $stockTotalAlmacenes = (int) DB::table('v_stock_almacen')->sum('stock_actual');
 
@@ -46,25 +76,13 @@ class DashboardController extends Controller
 
             $turnoActivoData = null;
             if ($turnoAbierto) {
-                $statsTurno = DB::table('ventas')
-                    ->where('turno_id', $turnoAbierto->turno_id)
-                    ->selectRaw('COUNT(*) as cantidad_ventas, COALESCE(SUM(total), 0) as ventas_totales')
-                    ->first();
-
-                $montoInicial = (float) $turnoAbierto->monto_inicial;
-                $ventasTurno = (float) ($statsTurno->ventas_totales ?? 0);
-
-                $turnoActivoData = [
+                $turnoActivoData = array_merge([
                     'turno_id' => (int) $turnoAbierto->turno_id,
                     'usuario_id' => (int) $turnoAbierto->usuario_id,
                     'nombre_usuario' => $turnoAbierto->nombre_usuario,
                     'almacen' => $turnoAbierto->almacen,
-                    'monto_inicial' => $montoInicial,
                     'fecha_apertura' => $turnoAbierto->fecha_apertura,
-                    'cantidad_ventas' => (int) ($statsTurno->cantidad_ventas ?? 0),
-                    'ventas_totales' => $ventasTurno,
-                    'monto_esperado' => $montoInicial + $ventasTurno,
-                ];
+                ], CajaService::resumenTurno(TurnoCaja::find($turnoAbierto->turno_id)));
             }
 
             $resumenCortes = DB::table('turnos_caja')
@@ -104,6 +122,7 @@ class DashboardController extends Controller
             }
 
             $ventasPorMesRaw = DB::table('ventas')
+                ->where('estado', 'COMPLETADA')
                 ->whereYear('fecha', $anio)
                 ->selectRaw('MONTH(fecha) as mes, COUNT(*) as cantidad, COALESCE(SUM(total), 0) as total')
                 ->groupBy('mes')
@@ -123,13 +142,15 @@ class DashboardController extends Controller
             }
 
             $productosMasVendidos = DB::table('venta_detalles')
+                ->join('ventas', 'ventas.venta_id', '=', 'venta_detalles.venta_id')
+                ->where('ventas.estado', 'COMPLETADA')
                 ->select(
-                    'producto_id',
-                    'nombre_producto',
-                    DB::raw('SUM(cantidad) as total_cantidad'),
-                    DB::raw('SUM(subtotal) as total_ingresos')
+                    'venta_detalles.producto_id',
+                    'venta_detalles.nombre_producto',
+                    DB::raw('SUM(venta_detalles.cantidad) as total_cantidad'),
+                    DB::raw('SUM(venta_detalles.subtotal) as total_ingresos')
                 )
-                ->groupBy('producto_id', 'nombre_producto')
+                ->groupBy('venta_detalles.producto_id', 'venta_detalles.nombre_producto')
                 ->orderByDesc('total_cantidad')
                 ->limit(5)
                 ->get();
@@ -142,6 +163,7 @@ class DashboardController extends Controller
                     'ventas.total',
                     'ventas.pago_con',
                     'ventas.cambio',
+                    'ventas.estado',
                     'usuarios.nombre_usuario',
                     DB::raw('(SELECT COALESCE(SUM(cantidad), 0) FROM venta_detalles WHERE venta_detalles.venta_id = ventas.venta_id) as articulos')
                 )
@@ -168,6 +190,10 @@ class DashboardController extends Controller
                     'cantidad_ventas' => (int) $resumenVentas->cantidad_ventas,
                     'ventas_hoy_total' => (float) $ventasHoy->total_vendido,
                     'ventas_hoy_cantidad' => (int) $ventasHoy->cantidad_ventas,
+                    'ventas_hoy_canceladas' => (int) $ventasHoy->canceladas,
+                    'utilidad_total' => (float) $resumenVentas->utilidad,
+                    'utilidad_hoy' => (float) $ventasHoy->utilidad,
+                    'productos_stock_bajo' => $stockBajo->count(),
                     'unidades_vendidas' => $unidadesVendidas,
                     'stock_total_almacenes' => $stockTotalAlmacenes,
                     'total_cortes' => (int) ($resumenCortes->total_cortes ?? 0),
@@ -175,6 +201,7 @@ class DashboardController extends Controller
                     'diferencia_neta_cortes' => (float) ($resumenCortes->diferencia_neta ?? 0),
                 ],
                 'turno_activo' => $turnoActivoData,
+                'stock_bajo' => $stockBajo->take(10)->values(),
                 'anio_actual' => $anio,
                 'anios_disponibles' => $aniosDisponibles,
                 'ventas_por_mes' => $ventasPorMes,

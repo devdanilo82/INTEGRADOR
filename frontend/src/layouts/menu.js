@@ -20,6 +20,11 @@ export default [
     icon: 'pi pi-box'
   },
   {
+    name: 'categorias',
+    label: 'Categorías',
+    icon: 'pi pi-tags'
+  },
+  {
     name: 'movimientos',
     label: 'Movimientos',
     icon: 'pi pi-send'
@@ -30,6 +35,11 @@ export default [
     icon: 'pi pi-shopping-cart'
   },
   {
+    name: 'reportes',
+    label: 'Reportes',
+    icon: 'pi pi-chart-bar'
+  },
+  {
     name: 'almacenes',
     label: 'Almacenes',
     icon: 'pi pi-inbox'
@@ -38,6 +48,11 @@ export default [
     name: 'conceptos',
     label: 'Conceptos',
     icon: 'pi pi-book'
+  },
+  {
+    name: 'estaciones',
+    label: 'Estaciones',
+    icon: 'pi pi-wifi'
   },
   {
     name: 'usuarios',

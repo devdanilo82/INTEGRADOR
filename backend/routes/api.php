@@ -12,6 +12,8 @@ use App\Http\Controllers\TurnoCajaController;
 use App\Http\Controllers\UsuarioController;
 use App\Http\Controllers\VentaController;
 use App\Http\Controllers\EstacionController;
+use App\Http\Controllers\CategoriaController;
+use App\Http\Controllers\ReporteController;
 use App\Http\Middleware\Auth;
 use Illuminate\Support\Facades\Route;
 
@@ -30,6 +32,8 @@ Route::group(['middleware' => [Auth::class]], function () {
     Route::get('checkAlmacenes', [CheckController::class, 'checkAlmacenes']);
     Route::get('checkConceptos', [CheckController::class, 'checkConceptos']);
     Route::get('checkMovimientos', [CheckController::class, 'checkMovimientos']);
+    Route::get('checkReportes', [CheckController::class, 'checkReportes']);
+    Route::get('checkEstaciones', [CheckController::class, 'checkEstaciones']);
 
     Route::get('dashboard', [DashboardController::class, 'get']);
 
@@ -40,6 +44,10 @@ Route::group(['middleware' => [Auth::class]], function () {
     Route::get('producto/get', [ProductoController::class, 'get']);
     Route::post('producto/post_or_put', [ProductoController::class, 'post_or_put']);
     Route::post('producto/delete', [ProductoController::class, 'delete']);
+
+    Route::get('categoria/get', [CategoriaController::class, 'get']);
+    Route::post('categoria/post_or_put', [CategoriaController::class, 'post_or_put']);
+    Route::post('categoria/delete', [CategoriaController::class, 'delete']);
 
     Route::get('almacen/get', [AlmacenController::class, 'get']);
     Route::post('almacen/post_or_put', [AlmacenController::class, 'post_or_put']);
@@ -58,7 +66,17 @@ Route::group(['middleware' => [Auth::class]], function () {
     Route::post('turno_caja/abrir', [TurnoCajaController::class, 'abrir']);
     Route::post('turno_caja/cerrar', [TurnoCajaController::class, 'cerrar']);
     Route::get('turno_caja/historial', [TurnoCajaController::class, 'historial']);
+    Route::get('turno_caja/movimientos', [TurnoCajaController::class, 'movimientos']);
+    Route::post('turno_caja/movimiento', [TurnoCajaController::class, 'movimiento']);
 
     Route::get('ventas/get', [VentaController::class, 'get']);
     Route::post('ventas/post', [VentaController::class, 'post']);
+    Route::post('ventas/cancelar', [VentaController::class, 'cancelar']);
+    Route::get('ventas/ticket/{venta_id}', [VentaController::class, 'ticket'])->whereNumber('venta_id');
+
+    Route::get('reportes/{tipo}', [ReporteController::class, 'get']);
+
+    Route::get('estacion/listar', [EstacionController::class, 'listar']);
+    Route::post('estacion/post_or_put', [EstacionController::class, 'post_or_put']);
+    Route::post('estacion/delete', [EstacionController::class, 'delete']);
 });

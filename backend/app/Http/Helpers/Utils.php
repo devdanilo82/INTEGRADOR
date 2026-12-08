@@ -25,7 +25,9 @@ class Utils
     {
         try {
             if (is_string($dat)) {
-                return mb_convert_encoding($dat, 'UTF-8', 'ISO-8859-1');
+                // Solo convierte textos que no sean UTF-8 válido (p. ej. datos de Firebird);
+                // así no se corrompen acentos que ya vienen en UTF-8 desde MySQL
+                return mb_check_encoding($dat, 'UTF-8') ? $dat : mb_convert_encoding($dat, 'UTF-8', 'ISO-8859-1');
             } elseif (is_array($dat)) {
                 $ret = [];
                 foreach ($dat as $i => $d)

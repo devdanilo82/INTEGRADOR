@@ -56,7 +56,10 @@ const permisosDisponibles = ref([
     { label: 'Ventas', value: 'VENTAS' },
     { label: 'Almacenes', value: 'ALMACENES' },
     { label: 'Conceptos', value: 'CONCEPTOS' },
-    { label: 'Movimientos', value: 'MOVIMIENTOS' }
+    { label: 'Movimientos', value: 'MOVIMIENTOS' },
+    { label: 'Cancelar ventas', value: 'CANCELACIONES' },
+    { label: 'Reportes', value: 'REPORTES' },
+    { label: 'Estaciones', value: 'ESTACIONES' }
 ])
 
 const cargarPendientesStorage = () => {

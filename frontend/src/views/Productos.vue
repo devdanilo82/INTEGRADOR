@@ -11,6 +11,7 @@ import DialogHandler from '@/Helpers/DialogHandler'
 import ProductoService from '@/Services/ProductoService'
 import AlmacenService from '@/Services/AlmacenService'
 import MovimientoService from '@/Services/MovimientoService'
+import CategoriaService from '@/Services/CategoriaService'
 import { showConfirmDialog } from '@/Helpers/Dialogs'
 import { getFotoProductoUrl } from '@/Helpers/fotoProducto'
 
@@ -21,6 +22,7 @@ const dialogHandler = new DialogHandler()
 const productosServidor = ref([])
 const pendientesSync = ref([])
 const almacenes = ref([])
+const categorias = ref([])
 const stockList = ref([])
 const loading = ref(false)
 const syncing = ref(false)
@@ -44,16 +46,40 @@ const camaraError = ref('')
 const filtroTexto = ref('')
 const filtroAlmacen = ref('')
 const filtroStock = ref('')
+const filtroCategoria = ref('')
 
-const form = ref({
+const opcionesIva = [
+    { value: 16, label: '16 %' },
+    { value: 8, label: '8 % (frontera)' },
+    { value: 0, label: '0 % / exento' }
+]
+
+const formVacio = () => ({
     producto_id: null,
     codigo_barras: '',
     nombre: '',
     precio: null,
+    costo: null,
+    iva_porcentaje: 16,
+    stock_minimo: 0,
+    categoria_id: null,
     foto: '',
     fotoArchivo: null,
     fotoBase64: null
 })
+
+// Stock bajo = en o por debajo del mínimo; sin mínimo configurado se usa 5
+const limiteBajo = (p) => (Number(p.stock_minimo) > 0 ? Number(p.stock_minimo) : 5)
+const esStockBajo = (p, stock) => stock <= limiteBajo(p)
+
+const margen = (p) => {
+    const precio = Number(p.precio) || 0
+    const costo = Number(p.costo) || 0
+    if (!precio || !costo) return null
+    return Math.round(((precio - costo) / precio) * 1000) / 10
+}
+
+const form = ref(formVacio())
 
 const cargarPendientesStorage = () => {
     try {
@@ -113,7 +139,7 @@ const almacenSeleccionadoNombre = computed(() => {
 })
 
 const hayFiltrosActivos = computed(() => {
-    return Boolean(filtroTexto.value.trim() || filtroAlmacen.value || filtroStock.value)
+    return Boolean(filtroTexto.value.trim() || filtroAlmacen.value || filtroStock.value || filtroCategoria.value)
 })
 
 const productosFiltrados = computed(() => {
@@ -142,8 +168,10 @@ const productosFiltrados = computed(() => {
                 if (!matchNombre && !matchCodigo) return false
             }
 
+            if (filtroCategoria.value === 'sin' && p.categoria_id) return false
+            if (filtroCategoria.value && filtroCategoria.value !== 'sin' && Number(p.categoria_id) !== Number(filtroCategoria.value)) return false
             if (filtroStock.value === 'con_stock' && p.stock_mostrado <= 0) return false
-            if (filtroStock.value === 'bajo' && (p.stock_mostrado <= 0 || p.stock_mostrado > 5)) return false
+            if (filtroStock.value === 'bajo' && !esStockBajo(p, p.stock_mostrado)) return false
             if (filtroStock.value === 'sin_stock' && p.stock_mostrado > 0) return false
 
             return true
@@ -154,6 +182,7 @@ const limpiarFiltros = () => {
     filtroTexto.value = ''
     filtroAlmacen.value = ''
     filtroStock.value = ''
+    filtroCategoria.value = ''
 }
 
 const limpiarPreview = () => {
@@ -202,6 +231,10 @@ const construirPayload = (item) => {
         fd.append('nombre', nombreLimpio)
         if (codigoLimpio) fd.append('codigo_barras', codigoLimpio)
         fd.append('precio', item.precio)
+        fd.append('costo', Number(item.costo) || 0)
+        fd.append('iva_porcentaje', item.iva_porcentaje ?? 16)
+        fd.append('stock_minimo', Number(item.stock_minimo) || 0)
+        if (item.categoria_id) fd.append('categoria_id', item.categoria_id)
         fd.append('foto', archivo)
         return fd
     }
@@ -210,7 +243,11 @@ const construirPayload = (item) => {
         producto_id: item.producto_id,
         nombre: nombreLimpio,
         codigo_barras: codigoLimpio,
-        precio: item.precio
+        precio: item.precio,
+        costo: Number(item.costo) || 0,
+        iva_porcentaje: item.iva_porcentaje ?? 16,
+        stock_minimo: Number(item.stock_minimo) || 0,
+        categoria_id: item.categoria_id || null
     }
 }
 
@@ -222,6 +259,10 @@ const encolarPendiente = (data, tempIdExistente = null) => {
         codigo_barras: data.codigo_barras?.trim() || null,
         nombre: data.nombre.trim(),
         precio: Number(data.precio),
+        costo: Number(data.costo) || 0,
+        iva_porcentaje: data.iva_porcentaje ?? 16,
+        stock_minimo: Number(data.stock_minimo) || 0,
+        categoria_id: data.categoria_id || null,
         stock: Number(data.stock) || 0,
         foto: data.foto || '',
         fotoBase64: data.fotoBase64 || null,
@@ -273,11 +314,13 @@ const sincronizarPendientes = async () => {
 const loadData = async () => {
     loading.value = true
     try {
-        const [prodRes, almRes, stockRes] = await Promise.all([
+        const [prodRes, almRes, stockRes, catRes] = await Promise.all([
             ProductoService.get(),
             AlmacenService.get(),
-            MovimientoService.stock()
+            MovimientoService.stock(),
+            CategoriaService.get()
         ])
+        categorias.value = catRes.data.dataset ?? []
         productosServidor.value = prodRes.data.dataset ?? []
         almacenes.value = almRes.data.dataset ?? []
         stockList.value = stockRes.data.dataset ?? []
@@ -292,15 +335,7 @@ const loadData = async () => {
 
 const nuevoProducto = () => {
     limpiarPreview()
-    form.value = {
-        producto_id: null,
-        codigo_barras: '',
-        nombre: '',
-        precio: null,
-        foto: '',
-        fotoArchivo: null,
-        fotoBase64: null
-    }
+    form.value = formVacio()
     dialogVisible.value = true
 }
 
@@ -311,6 +346,10 @@ const editarProducto = (producto) => {
         codigo_barras: producto.codigo_barras || '',
         nombre: producto.nombre,
         precio: Number(producto.precio),
+        costo: producto.costo !== undefined && producto.costo !== null ? Number(producto.costo) : null,
+        iva_porcentaje: producto.iva_porcentaje !== undefined && producto.iva_porcentaje !== null ? Number(producto.iva_porcentaje) : 16,
+        stock_minimo: Number(producto.stock_minimo) || 0,
+        categoria_id: producto.categoria_id ? Number(producto.categoria_id) : null,
         foto: producto.foto || '',
         fotoArchivo: null,
         fotoBase64: producto.fotoBase64 || null
@@ -442,6 +481,11 @@ const guardarProducto = async () => {
         return
     }
 
+    if (form.value.costo && Number(form.value.costo) > Number(form.value.precio)) {
+        const seguir = await showConfirmDialog('Costo mayor al precio', 'Este producto se vendería con pérdida. ¿Guardar de todos modos?')
+        if (!seguir) return
+    }
+
     saving.value = true
 
     try {
@@ -499,7 +543,7 @@ const eliminarProducto = async (producto) => {
 }
 
 const formatCurrency = (value) => {
-    return Number(value).toLocaleString('es-MX', { style: 'currency', currency: 'MXN' })
+    return Number(value || 0).toLocaleString('es-MX', { style: 'currency', currency: 'MXN' })
 }
 
 onMounted(() => {
@@ -576,11 +620,20 @@ onUnmounted(() => {
                     </option>
                 </select>
 
+                <select v-model="filtroCategoria"
+                    class="bg-[#111827] border border-slate-800 text-slate-200 text-xs rounded-xl px-3 py-2.5 focus:outline-none focus:border-emerald-500">
+                    <option value="">Todas las categorías</option>
+                    <option v-for="c in categorias" :key="c.categoria_id" :value="c.categoria_id">
+                        {{ c.nombre }}
+                    </option>
+                    <option value="sin">Sin categoría</option>
+                </select>
+
                 <select v-model="filtroStock"
                     class="bg-[#111827] border border-slate-800 text-slate-200 text-xs rounded-xl px-3 py-2.5 focus:outline-none focus:border-emerald-500">
                     <option value="">Cualquier stock</option>
                     <option value="con_stock">Con existencias</option>
-                    <option value="bajo">Stock bajo (1 - 5)</option>
+                    <option value="bajo">En o bajo el stock mínimo</option>
                     <option value="sin_stock">Sin stock (0)</option>
                 </select>
 
@@ -620,6 +673,11 @@ onUnmounted(() => {
                                     <span class="font-medium text-slate-200">
                                         {{ data.nombre }}
                                     </span>
+                                    <span v-if="data.categoria"
+                                        class="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#090D16] text-slate-300 border border-slate-800">
+                                        <span class="h-1.5 w-1.5 rounded-full" :style="{ backgroundColor: data.categoria_color || '#64748b' }"></span>
+                                        {{ data.categoria }}
+                                    </span>
                                     <!-- Chivato de estado no subido -->
                                     <span
                                         v-if="data._pendiente"
@@ -648,8 +706,14 @@ onUnmounted(() => {
 
                     <Column field="precio" header="Precio">
                         <template #body="{ data }">
-                            <span class="text-sm font-bold text-emerald-400">
+                            <span class="text-sm font-bold text-emerald-400 block">
                                 {{ formatCurrency(data.precio) }}
+                            </span>
+                            <span v-if="Number(data.costo) > 0" class="text-[11px] text-slate-500">
+                                Costo {{ formatCurrency(data.costo) }}
+                                <template v-if="margen(data) !== null">
+                                    · <span :class="margen(data) < 0 ? 'text-rose-400' : 'text-slate-400'">{{ margen(data) }}%</span>
+                                </template>
                             </span>
                         </template>
                     </Column>
@@ -660,11 +724,14 @@ onUnmounted(() => {
                             <div class="flex flex-col gap-1.5 items-start">
                                 <span :class="[
                                     'text-xs font-semibold px-2.5 py-1 rounded-full border',
-                                    data.stock_mostrado > 5
-                                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                                        : 'bg-rose-500/10 text-rose-400 border-rose-500/20'
+                                    esStockBajo(data, data.stock_mostrado)
+                                        ? 'bg-rose-500/10 text-rose-400 border-rose-500/20'
+                                        : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
                                 ]">
                                     {{ data.stock_mostrado }} uds.
+                                </span>
+                                <span v-if="Number(data.stock_minimo) > 0" class="text-[10px] text-slate-500">
+                                    Mínimo: {{ data.stock_minimo }}
                                 </span>
 
                                 <div v-if="!filtroAlmacen && data.desglose_almacenes.length > 0"
@@ -782,10 +849,56 @@ onUnmounted(() => {
 
                 <div>
                     <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
-                        Precio
+                        Categoría <span class="text-slate-500 normal-case font-normal">(opcional)</span>
                     </label>
-                    <InputNumber v-model="form.precio" mode="currency" currency="MXN" locale="es-MX" :min="0"
-                        class="w-full" inputClass="w-full" />
+                    <select v-model="form.categoria_id"
+                        class="w-full rounded-lg bg-[#090D16] border border-slate-700 text-slate-200 text-sm px-3 py-2.5 focus:outline-none focus:border-emerald-500">
+                        <option :value="null">Sin categoría</option>
+                        <option v-for="c in categorias" :key="c.categoria_id" :value="Number(c.categoria_id)">
+                            {{ c.nombre }}
+                        </option>
+                    </select>
+                </div>
+
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                            Precio de venta
+                        </label>
+                        <InputNumber v-model="form.precio" mode="currency" currency="MXN" locale="es-MX" :min="0"
+                            class="w-full" inputClass="w-full" />
+                        <p class="text-[10px] text-slate-500 mt-1">IVA incluido</p>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                            Costo
+                        </label>
+                        <InputNumber v-model="form.costo" mode="currency" currency="MXN" locale="es-MX" :min="0"
+                            class="w-full" inputClass="w-full" placeholder="$0.00" />
+                        <p v-if="margen(form) !== null" :class="['text-[10px] mt-1', margen(form) < 0 ? 'text-rose-400' : 'text-emerald-400']">
+                            Margen {{ margen(form) }}%
+                        </p>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                            IVA
+                        </label>
+                        <select v-model="form.iva_porcentaje"
+                            class="w-full rounded-lg bg-[#090D16] border border-slate-700 text-slate-200 text-sm px-3 py-2.5 focus:outline-none focus:border-emerald-500">
+                            <option v-for="o in opcionesIva" :key="o.value" :value="o.value">{{ o.label }}</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                            Stock mínimo
+                        </label>
+                        <InputNumber v-model="form.stock_minimo" :min="0" :useGrouping="false" class="w-full"
+                            inputClass="w-full" />
+                        <p class="text-[10px] text-slate-500 mt-1">Alerta en el dashboard (0 = sin alerta)</p>
+                    </div>
                 </div>
             </div>
 

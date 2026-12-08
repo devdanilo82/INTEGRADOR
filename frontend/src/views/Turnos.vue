@@ -21,6 +21,17 @@ const cerrando = ref(false)
 const corteDialogVisible = ref(false)
 
 const montoInicial = ref(0)
+
+// Entradas y salidas de efectivo del turno
+const movimientosCaja = ref([])
+const movDialogVisible = ref(false)
+const guardandoMov = ref(false)
+const movForm = ref({ tipo: 'SALIDA', monto: null, concepto: '' })
+const conceptosRapidos = {
+    SALIDA: ['Retiro a caja fuerte', 'Pago a proveedor', 'Gasto de limpieza', 'Papelería'],
+    ENTRADA: ['Cambio adicional', 'Reposición de fondo']
+}
+
 const corteForm = ref({
     monto_contado: 0,
     observaciones_cierre: ''
@@ -74,6 +85,13 @@ const loadCajaData = async () => {
         ])
         turnoActual.value = actualRes.data.dataset || null
         historialCortes.value = histRes.data.dataset || []
+
+        if (turnoActual.value) {
+            const movRes = await TurnoCajaService.movimientos(turnoActual.value.turno_id)
+            movimientosCaja.value = movRes.data.dataset || []
+        } else {
+            movimientosCaja.value = []
+        }
     } catch (e) {
         dialogHandler.handleError(e)
     } finally {
@@ -99,6 +117,38 @@ const abrirTurno = async () => {
         dialogHandler.handleError(e)
     } finally {
         abriendo.value = false
+    }
+}
+
+const abrirMovimiento = (tipo) => {
+    movForm.value = { tipo, monto: null, concepto: '' }
+    movDialogVisible.value = true
+}
+
+const guardarMovimiento = async () => {
+    if (!movForm.value.monto || Number(movForm.value.monto) <= 0) {
+        dialogHandler.showError('Captura un monto mayor a cero')
+        return
+    }
+    if ((movForm.value.concepto?.trim().length || 0) < 3) {
+        dialogHandler.showError('Describe el motivo del movimiento')
+        return
+    }
+
+    guardandoMov.value = true
+    try {
+        await TurnoCajaService.registrarMovimiento({
+            tipo: movForm.value.tipo,
+            monto: Number(movForm.value.monto),
+            concepto: movForm.value.concepto.trim()
+        })
+        dialogHandler.showSuccess(movForm.value.tipo === 'SALIDA' ? 'Salida de efectivo registrada' : 'Entrada de efectivo registrada')
+        movDialogVisible.value = false
+        await loadCajaData()
+    } catch (e) {
+        dialogHandler.handleError(e)
+    } finally {
+        guardandoMov.value = false
     }
 }
 
@@ -166,8 +216,18 @@ const imprimirCorte = (corte) => {
             </table>
             <div class="line"></div>
             <table>
-                <tr><td>Fondo inicial</td><td class="right">${formatCurrency(corte.monto_inicial)}</td></tr>
                 <tr><td>Ventas totales</td><td class="right">${formatCurrency(corte.ventas_totales)}</td></tr>
+                <tr><td>&nbsp;Tarjeta</td><td class="right">${formatCurrency(corte.tarjeta_ventas)}</td></tr>
+                <tr><td>&nbsp;Transferencia</td><td class="right">${formatCurrency(corte.transferencia_ventas)}</td></tr>
+                <tr><td>&nbsp;Efectivo</td><td class="right">${formatCurrency(corte.efectivo_ventas)}</td></tr>
+                ${Number(corte.cantidad_canceladas) > 0 ? `<tr><td>Canceladas</td><td class="right">${corte.cantidad_canceladas}</td></tr>` : ''}
+            </table>
+            <div class="line"></div>
+            <table>
+                <tr><td>Fondo inicial</td><td class="right">${formatCurrency(corte.monto_inicial)}</td></tr>
+                <tr><td>+ Ventas en efectivo</td><td class="right">${formatCurrency(corte.efectivo_ventas)}</td></tr>
+                <tr><td>+ Entradas</td><td class="right">${formatCurrency(corte.entradas_efectivo)}</td></tr>
+                <tr><td>- Salidas</td><td class="right">${formatCurrency(corte.salidas_efectivo)}</td></tr>
                 <tr class="bold"><td>Efectivo esperado</td><td class="right">${formatCurrency(corte.monto_esperado)}</td></tr>
                 <tr class="bold"><td>Efectivo contado</td><td class="right">${formatCurrency(corte.monto_contado)}</td></tr>
                 <tr class="bold"><td>Diferencia (${estadoDif})</td><td class="right">${dif >= 0 ? '+' : ''}${formatCurrency(dif)}</td></tr>
@@ -292,7 +352,7 @@ onMounted(loadCajaData)
                     </span>
                 </div>
 
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 tabular-nums">
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
                     <div class="p-4 rounded-xl bg-[#090D16] border border-slate-800">
                         <span class="block text-xs font-semibold uppercase tracking-wider text-slate-400">Fondo inicial</span>
                         <span class="block text-xl font-bold text-slate-200 mt-1">
@@ -305,14 +365,66 @@ onMounted(loadCajaData)
                         <span class="block text-xl font-bold text-emerald-400 mt-1">
                             {{ formatCurrency(turnoActual.ventas_totales) }}
                         </span>
+                        <div class="mt-2 space-y-0.5 text-[11px] text-slate-400">
+                            <div class="flex justify-between"><span>Efectivo</span><span class="text-slate-200">{{ formatCurrency(turnoActual.efectivo_ventas) }}</span></div>
+                            <div class="flex justify-between"><span>Tarjeta</span><span class="text-slate-200">{{ formatCurrency(turnoActual.tarjeta_ventas) }}</span></div>
+                            <div class="flex justify-between"><span>Transferencia</span><span class="text-slate-200">{{ formatCurrency(turnoActual.transferencia_ventas) }}</span></div>
+                            <div v-if="turnoActual.cantidad_canceladas" class="flex justify-between text-rose-400">
+                                <span>Canceladas</span><span>{{ turnoActual.cantidad_canceladas }}</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="p-4 rounded-xl bg-[#090D16] border border-slate-800">
+                        <span class="block text-xs font-semibold uppercase tracking-wider text-slate-400">Movimientos de efectivo</span>
+                        <div class="mt-2 space-y-1 text-sm">
+                            <div class="flex justify-between"><span class="text-slate-400">Entradas</span><span class="font-semibold text-sky-400">+{{ formatCurrency(turnoActual.entradas_efectivo) }}</span></div>
+                            <div class="flex justify-between"><span class="text-slate-400">Salidas</span><span class="font-semibold text-rose-400">-{{ formatCurrency(turnoActual.salidas_efectivo) }}</span></div>
+                        </div>
+                        <div class="flex gap-1.5 mt-3">
+                            <button type="button" @click="abrirMovimiento('ENTRADA')"
+                                class="flex-1 py-1.5 rounded-lg text-[11px] font-bold bg-sky-500/10 text-sky-400 border border-sky-500/20 hover:bg-sky-500/20 cursor-pointer">
+                                <i class="pi pi-plus text-[9px]"></i> Entrada
+                            </button>
+                            <button type="button" @click="abrirMovimiento('SALIDA')"
+                                class="flex-1 py-1.5 rounded-lg text-[11px] font-bold bg-rose-500/10 text-rose-400 border border-rose-500/20 hover:bg-rose-500/20 cursor-pointer">
+                                <i class="pi pi-minus text-[9px]"></i> Retiro / gasto
+                            </button>
+                        </div>
                     </div>
 
                     <div class="p-4 rounded-xl bg-[#090D16] border border-emerald-500/30">
-                        <span class="block text-xs font-semibold uppercase tracking-wider text-emerald-400">Efectivo esperado</span>
+                        <span class="block text-xs font-semibold uppercase tracking-wider text-emerald-400">Efectivo esperado en caja</span>
                         <span class="block text-2xl font-black text-white mt-1">
                             {{ formatCurrency(turnoActual.monto_esperado) }}
                         </span>
+                        <span class="block text-[11px] text-slate-500 mt-1">
+                            Fondo + ventas en efectivo + entradas − salidas
+                        </span>
                     </div>
+                </div>
+
+                <div v-if="movimientosCaja.length" class="rounded-xl border border-slate-800 overflow-hidden">
+                    <table class="w-full text-xs">
+                        <thead class="bg-[#0F1624] text-slate-400 uppercase tracking-wider">
+                            <tr>
+                                <th class="text-left px-3 py-2 font-semibold">Hora</th>
+                                <th class="text-left px-3 py-2 font-semibold">Concepto</th>
+                                <th class="text-left px-3 py-2 font-semibold">Usuario</th>
+                                <th class="text-right px-3 py-2 font-semibold">Monto</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-800/80 tabular-nums">
+                            <tr v-for="m in movimientosCaja" :key="m.movimiento_caja_id">
+                                <td class="px-3 py-2 text-slate-400 whitespace-nowrap">{{ formatDate(m.fecha) }}</td>
+                                <td class="px-3 py-2 text-slate-200">{{ m.concepto }}</td>
+                                <td class="px-3 py-2 text-slate-400">{{ m.usuario }}</td>
+                                <td :class="['px-3 py-2 text-right font-semibold', m.tipo === 'ENTRADA' ? 'text-sky-400' : 'text-rose-400']">
+                                    {{ m.tipo === 'ENTRADA' ? '+' : '-' }}{{ formatCurrency(m.monto) }}
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
                 </div>
             </div>
 
@@ -434,7 +546,10 @@ onMounted(loadCajaData)
                         <template #body="{ data }">
                             <div class="tabular-nums">
                                 <span class="text-xs font-bold text-emerald-400 block">{{ formatCurrency(data.ventas_totales) }}</span>
-                                <span class="text-[10px] text-slate-500">{{ data.cantidad_ventas || 0 }} venta(s)</span>
+                                <span class="text-[10px] text-slate-500 block">{{ data.cantidad_ventas || 0 }} venta(s)</span>
+                                <span v-if="Number(data.tarjeta_ventas) || Number(data.transferencia_ventas)" class="text-[10px] text-slate-500">
+                                    Tarj. {{ formatCurrency(data.tarjeta_ventas) }} · Transf. {{ formatCurrency(data.transferencia_ventas) }}
+                                </span>
                             </div>
                         </template>
                     </Column>
@@ -498,8 +613,19 @@ onMounted(loadCajaData)
                         <span class="text-slate-200 font-semibold">{{ formatCurrency(turnoActual.monto_inicial) }}</span>
                     </div>
                     <div class="flex justify-between text-slate-400">
-                        <span>Ventas ({{ turnoActual.cantidad_ventas }})</span>
-                        <span class="text-emerald-400 font-semibold">+{{ formatCurrency(turnoActual.ventas_totales) }}</span>
+                        <span>Ventas en efectivo</span>
+                        <span class="text-emerald-400 font-semibold">+{{ formatCurrency(turnoActual.efectivo_ventas) }}</span>
+                    </div>
+                    <div class="flex justify-between text-slate-400">
+                        <span>Entradas de efectivo</span>
+                        <span class="text-sky-400 font-semibold">+{{ formatCurrency(turnoActual.entradas_efectivo) }}</span>
+                    </div>
+                    <div class="flex justify-between text-slate-400">
+                        <span>Salidas de efectivo</span>
+                        <span class="text-rose-400 font-semibold">-{{ formatCurrency(turnoActual.salidas_efectivo) }}</span>
+                    </div>
+                    <div class="flex justify-between text-slate-500 text-[11px]">
+                        <span>No entra en caja: tarjeta {{ formatCurrency(turnoActual.tarjeta_ventas) }} · transferencia {{ formatCurrency(turnoActual.transferencia_ventas) }}</span>
                     </div>
                     <div class="flex justify-between text-slate-200 font-bold pt-2 border-t border-slate-800 text-sm">
                         <span>Efectivo esperado</span>
@@ -566,6 +692,55 @@ onMounted(loadCajaData)
                     <Button label="Guardar corte" icon="pi pi-check" :loading="cerrando"
                         class="bg-emerald-600 hover:bg-emerald-500 border-none text-white"
                         @click="confirmarCorte" />
+                </div>
+            </template>
+        </Dialog>
+
+        <!-- Entrada / salida de efectivo -->
+        <Dialog v-model:visible="movDialogVisible" modal :closable="false" :style="{ width: '92vw', maxWidth: '420px' }">
+            <template #header>
+                <div class="flex items-center gap-3">
+                    <div :class="[
+                        'h-10 w-10 rounded-xl border flex items-center justify-center',
+                        movForm.tipo === 'SALIDA' ? 'bg-rose-500/10 border-rose-500/20 text-rose-400' : 'bg-sky-500/10 border-sky-500/20 text-sky-400'
+                    ]">
+                        <i :class="[movForm.tipo === 'SALIDA' ? 'pi pi-arrow-up-right' : 'pi pi-arrow-down-left', 'text-lg']" />
+                    </div>
+                    <div>
+                        <h2 class="text-base font-bold text-white">
+                            {{ movForm.tipo === 'SALIDA' ? 'Retiro o gasto de efectivo' : 'Entrada de efectivo' }}
+                        </h2>
+                        <p class="text-xs text-slate-400">
+                            Disponible en caja: {{ formatCurrency(turnoActual?.monto_esperado) }}
+                        </p>
+                    </div>
+                </div>
+            </template>
+
+            <div class="space-y-4 pt-2">
+                <div>
+                    <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Monto</label>
+                    <InputNumber v-model="movForm.monto" mode="currency" currency="MXN" locale="es-MX" :min="0"
+                        class="w-full" inputClass="w-full" autofocus />
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Motivo</label>
+                    <InputText v-model="movForm.concepto" class="w-full" maxlength="150"
+                        placeholder="Ej. Pago al proveedor de refrescos" />
+                    <div class="flex flex-wrap gap-1.5 mt-2">
+                        <button v-for="c in conceptosRapidos[movForm.tipo]" :key="c" type="button" @click="movForm.concepto = c"
+                            class="px-2 py-1 rounded-lg text-[11px] bg-[#090D16] text-slate-300 border border-slate-800 hover:border-emerald-500/40 cursor-pointer">
+                            {{ c }}
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <template #footer>
+                <div class="flex justify-end gap-2 pt-3 border-t border-slate-800 mt-2">
+                    <Button label="Cancelar" text severity="secondary" @click="movDialogVisible = false" />
+                    <Button label="Registrar" icon="pi pi-check" :loading="guardandoMov"
+                        class="bg-emerald-600 hover:bg-emerald-500 border-none text-white" @click="guardarMovimiento" />
                 </div>
             </template>
         </Dialog>

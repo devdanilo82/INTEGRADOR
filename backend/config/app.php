@@ -18,6 +18,15 @@ return [
     'JWT_SECRET' => env('JWT_SECRET'),
     'LOGIN_UID_TOKEN' => env('LOGIN_UID_TOKEN'),
 
+    // Datos que se imprimen en el ticket de venta (PDF).
+    // Valores fijos de la tienda; se pueden sobrescribir desde el .env si hiciera falta.
+    'ticket' => [
+        'negocio' => env('TICKET_NEGOCIO', 'TIENDA JOB'),
+        'direccion' => env('TICKET_DIRECCION', 'Av. Juárez 120, Col. Centro, C.P. 06000'),
+        'rfc' => env('TICKET_RFC', 'XAXX010101000'),
+        'mensaje' => env('TICKET_MENSAJE', '¡Gracias por su compra, vuelva pronto!'),
+    ],
+
     /*
     |--------------------------------------------------------------------------
     | Application Environment

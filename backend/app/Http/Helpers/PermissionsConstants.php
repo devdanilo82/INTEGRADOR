@@ -13,4 +13,7 @@ class PermissionsConstants
     const ALMACENES = 'ALMACENES';
     const CONCEPTOS = 'CONCEPTOS';
     const MOVIMIENTOS = 'MOVIMIENTOS';
+    const CANCELACIONES = 'CANCELACIONES';
+    const REPORTES = 'REPORTES';
+    const ESTACIONES = 'ESTACIONES';
 }

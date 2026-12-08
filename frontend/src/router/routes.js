@@ -63,6 +63,30 @@ const routes = [
                 }
             },
             {
+                path: 'categorias',
+                name: 'categorias',
+                component: () => import('../views/Categorias.vue'),
+                meta: {
+                    permission: permissions.PRODUCTOS
+                }
+            },
+            {
+                path: 'reportes',
+                name: 'reportes',
+                component: () => import('../views/Reportes.vue'),
+                meta: {
+                    permission: permissions.REPORTES
+                }
+            },
+            {
+                path: 'estaciones',
+                name: 'estaciones',
+                component: () => import('../views/Estaciones.vue'),
+                meta: {
+                    permission: permissions.ESTACIONES
+                }
+            },
+            {
                 path: 'almacenes',
                 name: 'almacenes',
                 component: () => import('../views/Almacenes.vue'),

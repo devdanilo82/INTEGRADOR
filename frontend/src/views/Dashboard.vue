@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import DataTable from 'primevue/datatable'
 import Column from 'primevue/column'
 import Select from 'primevue/select'
@@ -9,6 +10,7 @@ import DialogHandler from '@/Helpers/DialogHandler'
 import DashboardService from '@/Services/DashboardService'
 
 const dialogHandler = new DialogHandler()
+const router = useRouter()
 
 const loading = ref(false)
 const tabActiva = ref('ingresos')
@@ -24,8 +26,14 @@ const resumen = ref({
     stock_total_almacenes: 0,
     total_cortes: 0,
     total_vendido_cortes: 0,
-    diferencia_neta_cortes: 0
+    diferencia_neta_cortes: 0,
+    ventas_hoy_canceladas: 0,
+    utilidad_total: 0,
+    utilidad_hoy: 0,
+    productos_stock_bajo: 0
 })
+
+const stockBajo = ref([])
 
 const turnoActivo = ref(null)
 const ventasPorMes = ref([])
@@ -101,6 +109,7 @@ const loadDashboard = async () => {
         const data = response.data.dataset
 
         resumen.value = data.resumen
+        stockBajo.value = data.stock_bajo || []
         turnoActivo.value = data.turno_activo || null
         aniosDisponibles.value = data.anios_disponibles
         anioSeleccionado.value = data.anio_actual
@@ -165,6 +174,35 @@ onMounted(loadDashboard)
                 </div>
             </div>
 
+            <!-- Alerta de stock mínimo -->
+            <div v-if="stockBajo.length"
+                class="rounded-2xl border border-amber-500/30 bg-amber-500/5 px-5 py-4 shadow-lg shadow-black/20">
+                <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+                    <div class="flex items-center gap-2.5">
+                        <i class="pi pi-exclamation-triangle text-amber-400"></i>
+                        <span class="text-sm font-bold text-amber-300">
+                            {{ resumen.productos_stock_bajo }} producto(s) en o por debajo del stock mínimo
+                        </span>
+                    </div>
+                    <button type="button" @click="router.push({ name: 'reportes' })"
+                        class="text-xs font-semibold text-amber-300 hover:text-amber-200 cursor-pointer">
+                        Ver reporte completo →
+                    </button>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <span v-for="p in stockBajo" :key="p.producto_id" :class="[
+                        'text-xs font-medium px-2.5 py-1 rounded-lg border',
+                        p.stock <= 0
+                            ? 'bg-rose-500/10 text-rose-300 border-rose-500/30'
+                            : 'bg-[#111827] text-slate-200 border-amber-500/20'
+                    ]">
+                        {{ p.nombre }}:
+                        <strong>{{ p.stock }}</strong>
+                        <span class="text-slate-500">/ mín. {{ p.stock_minimo }}</span>
+                    </span>
+                </div>
+            </div>
+
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div class="rounded-2xl border border-slate-800/80 bg-[#111827] p-5 shadow-lg shadow-black/20">
                     <div class="flex items-center justify-between">
@@ -174,7 +212,10 @@ onMounted(loadDashboard)
                         </div>
                     </div>
                     <p class="text-2xl font-bold text-white mt-3">{{ formatCurrency(resumen.total_vendido) }}</p>
-                    <p class="text-xs text-slate-500 mt-1">{{ resumen.cantidad_ventas }} operaciones</p>
+                    <p class="text-xs text-slate-500 mt-1">
+                        {{ resumen.cantidad_ventas }} operaciones · Utilidad
+                        <span :class="resumen.utilidad_total < 0 ? 'text-rose-400' : 'text-emerald-400'">{{ formatCurrency(resumen.utilidad_total) }}</span>
+                    </p>
                 </div>
 
                 <div class="rounded-2xl border border-slate-800/80 bg-[#111827] p-5 shadow-lg shadow-black/20">
@@ -185,7 +226,10 @@ onMounted(loadDashboard)
                         </div>
                     </div>
                     <p class="text-2xl font-bold text-emerald-400 mt-3">{{ formatCurrency(resumen.ventas_hoy_total) }}</p>
-                    <p class="text-xs text-slate-500 mt-1">{{ resumen.ventas_hoy_cantidad }} ventas hoy</p>
+                    <p class="text-xs text-slate-500 mt-1">
+                        {{ resumen.ventas_hoy_cantidad }} ventas · Utilidad {{ formatCurrency(resumen.utilidad_hoy) }}
+                        <span v-if="resumen.ventas_hoy_canceladas" class="text-rose-400">· {{ resumen.ventas_hoy_canceladas }} cancelada(s)</span>
+                    </p>
                 </div>
 
                 <div class="rounded-2xl border border-slate-800/80 bg-[#111827] p-5 shadow-lg shadow-black/20">
@@ -359,7 +403,10 @@ onMounted(loadDashboard)
 
                     <Column field="total" header="Total">
                         <template #body="{ data }">
-                            <span class="text-sm font-bold text-emerald-400">{{ formatCurrency(data.total) }}</span>
+                            <span :class="['text-sm font-bold', data.estado === 'CANCELADA' ? 'text-slate-500 line-through' : 'text-emerald-400']">
+                                {{ formatCurrency(data.total) }}
+                            </span>
+                            <span v-if="data.estado === 'CANCELADA'" class="ml-2 text-[10px] font-semibold text-rose-400">CANCELADA</span>
                         </template>
                     </Column>
 
